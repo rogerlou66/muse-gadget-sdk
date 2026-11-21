@@ -53,6 +53,8 @@ extern "C" {
 #define MUSE_BTN_POWER_LONG (1u << 12)
 #define MUSE_BTN_SPEAKER_PRESS (1u << 13)
 #define MUSE_BTN_SPEAKER_RELEASE (1u << 14)
+/* A delayed hold report cannot confirm pairing. */
+#define MUSE_BTN_TALK_HELD (1u << 17)
 
 /* Where a button's icon goes on screen: beside the button, inside the panel. */
 typedef struct {

@@ -21,6 +21,7 @@ struct test_queue { muse_input_event_t items[32]; int n; } queue;
 static bool asleep, call, notes_mode, ble, menu, pairing, queue_full, speaker = true;
 static int slept, toggled, powered_off, shutdown, selected, speaker_toggles;
 static int64_t clock_us;
+int64_t esp_timer_get_time(void) { return clock_us; }
 static char caption[96];
 static muse_mode_t mode = MUSE_MODE_IDLE;
 BaseType_t xQueueSend(QueueHandle_t q,const void *p,TickType_t t) {
@@ -64,6 +65,7 @@ int muse_settings_sleep_s(void) { return 120; }
 void muse_ble_status(muse_ble_status_t *p) { memset(p,0,sizeof(*p)); }
 muse_link_state_t muse_link_state(void) { return MUSE_LINK_ONLINE; }
 bool muse_link_talk_press(void) { return pairing; }
+bool muse_link_confirm_press(int64_t released_us) { (void)released_us; return pairing; }
 bool muse_menu_is_open(void) { return menu; }
 void muse_menu_key(muse_menu_key_t key) { selected=key; }
 static esp_err_t board_off(void) { assert(shutdown==1); ++powered_off; return ESP_FAIL; }

@@ -40,7 +40,7 @@ class LinkNoiseTunnelTest(unittest.TestCase):
             start = control.index("static char s_register_req_id[")
             end = control.index("static TaskHandle_t", start)
             registration_state = control[start:end]
-            start = control.index("static void process_inbound_body_chunk(")
+            start = control.index("// A /link-control message cut across BodyChunks")
             end = control.index("// The session loop's pause", start)
             (out / "control_inbound.inc").write_text(
                 registration_state + control[start:end])
@@ -66,6 +66,7 @@ class LinkNoiseTunnelTest(unittest.TestCase):
             constants = "#define SMALL_CONTROL_SESSION 0\n#define CARDPUTER_CONTROL_SESSION 0\n" + "\n".join(line for line in control.splitlines()
                                   if line.startswith(("#define CTRL_STREAM_ID",
                                                       "#define CTRL_BODY_CHUNK_MAX",
+                                                      "#define RX_IDLE_TIMEOUT_MS",
                                                       "#define OUT_SVC_SCRATCH",
                                                       "#define OUT_ENV_SCRATCH",
                                                       "#define WS_HEADROOM")))
@@ -143,6 +144,12 @@ class LinkNoiseTunnelTest(unittest.TestCase):
 
     def test_control_attempted_send_failure_is_fatal(self):
         self.run_harness("failures")
+
+    def test_silent_session_pings_then_reconnects(self):
+        self.run_harness("rx_idle")
+
+    def test_dead_connection_reconnects_at_tunnel_timeout(self):
+        self.run_harness("dead_connection")
 
     def test_config_guard_rejects_either_stale_tcp_limit(self):
         source = (ROOT / "cmake" / "validate_config.cmake").read_text()

@@ -17,9 +17,13 @@
 #include "noise_control.h"
 #include "stack_monitor.h"
 #include "noise_upgrade.h"
+#include "noise_tunnel.h"
 #include "noise_tunnel_internal.h"
+#include "link_events.h"
+#include "link_probe.h"
 #include "ws_mask.h"
 
+#include <algorithm>
 #include <cstring>
 #include <cstdlib>
 #include <cstdio>
@@ -42,6 +46,7 @@ extern "C" {
 #include "cJSON.h"
 #include "led_status.h"
 #include "ota.h"
+#include "tunnel_netif.h"
 #if CONFIG_MUSE_ENABLED
 extern "C" {
 #include "muse_state.h"
@@ -78,6 +83,11 @@ static char s_noise_host[256] = NOISE_DEFAULT_HOST;
 #define RECONNECT_AUTH_FAILED_MS  60000
 #define RECONNECT_DELAY_STEP_MS   250
 #define KEEPALIVE_INTERVAL_MS     60000
+// A half-open TCP connection (the WAN drops, then comes back with the NAT
+// mapping gone) keeps accepting our writes, so a send failure can take lwIP's
+// whole retransmit budget (15+ minutes) to surface. Only inbound traffic proves
+// the VM can still reach us: give up after two unanswered keepalive pings.
+#define RX_IDLE_TIMEOUT_MS        150000
 #define POWER_SAVE_QUIET_MS       1000    // noise_ctrl_set_power_save(): quiet this long,
 #define POWER_SAVE_POLL_MS        100     // then poll this often
 #define IDLE_QUIET_MS             50      // otherwise quiet this long,
@@ -238,6 +248,23 @@ static void store_wifi_ssid(const char *ssid) {
     size_t len = strnlen(ssid, sizeof(s_wifi_ssid) - 1);
     memcpy(s_wifi_ssid, ssid, len);
     s_wifi_ssid[len] = '\0';
+}
+
+// Longest server Reset reason kept. Enough for every reason the server sends
+// ("chunk for stream with completed body" is 36) while leaving the
+// "server reset stream, code=N: " prefix room in a TUNNEL_FAILURE_MAX detail.
+static constexpr size_t RESET_REASON_MAX = 40;
+
+// Copy a Reset reason off the wire for logs and the connectivity history:
+// printable ASCII only (anything else becomes '?'), cut at RESET_REASON_MAX.
+static void copy_reset_reason(StringView reason, char *out, size_t out_len) {
+    if (!out || out_len == 0) return;
+    size_t len = std::min(reason.size(), out_len - 1);
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)reason[i];
+        out[i] = (c >= 0x20 && c <= 0x7e) ? (char)c : '?';
+    }
+    out[len] = '\0';
 }
 
 static constexpr int64_t WS_FRAME_TIMEOUT_US = 15000000;
@@ -992,6 +1019,25 @@ static bool tunnel_send_body_inplace(void *vctx, uint8_t *buf, size_t headroom,
     return ws_send_frame_inplace(c->tls, buf + r.offset, r.size);
 }
 
+// Reset TUNNEL_STREAM_ID so the server drops its record of the old stream
+// before noise_tunnel_maybe_reopen reuses the id.
+static bool tunnel_reset_stream(void *vctx) {
+    auto *c = static_cast<tunnel_emit_ctx *>(vctx);
+    ResetView reset;
+    reset.code = ResetCode::Cancelled;
+    reset.reason = StringView("tunnel reopen");
+    auto sws = c->session->StartOutboundReset(
+        ServiceType::Daemon, TUNNEL_STREAM_ID, reset,
+        ByteSpan(c->svc_scratch, OUT_SVC_SCRATCH),
+        ByteSpan(c->env_scratch, OUT_ENV_SCRATCH));
+    if (!sws.ok()) {
+        ESP_LOGE(TAG, "tunnel StartOutboundReset failed: %s",
+                 sws.status().str());
+        return false;
+    }
+    return flush_outbound(c->tls, *c->session, c->ws_buf);
+}
+
 // ---- Extra daemon requests (noise_ctrl_req_*) --------------------------------
 
 // Opened by Muse and by an app's own code (CONFIG_HOMEHUB_DAEMON_REQUESTS);
@@ -1371,9 +1417,10 @@ static char *build_register_json(void) {
 
     cJSON *commands = cJSON_CreateObject();
     add_command(commands, "device.health",
-                "Report basic Link health, including battery level (percent), "
-                "voltage, and whether it is charging or on USB power; each is "
-                "null when the device has no battery or can't measure it",
+                "Report Link health: battery level (percent), voltage, whether "
+                "it is charging or on USB power (each null if not measurable), "
+                "and connectivity_events, recent Wi-Fi, session and tunnel "
+                "outages with causes",
                 nullptr, nullptr);
 #if CONFIG_HOMEHUB_TUNNEL
     add_command(commands, "device.discover",
@@ -1610,9 +1657,7 @@ static void noise_ota_status(const ota_event_t *ev, void *user) {
 
 // ---- Inbound message dispatch -----------------------------------------------
 
-static void send_device_health(
-    noise_ctrl_session_generation_t session_generation,
-    const char *request_id) {
+extern "C" cJSON *noise_ctrl_device_health_json(bool for_bug_report) {
     char wifi_ssid[sizeof(s_wifi_ssid)];
     copy_wifi_ssid(wifi_ssid, sizeof(wifi_ssid));
 
@@ -1651,13 +1696,42 @@ static void send_device_health(
     cJSON_AddItemToObject(metrics, "usb_power",
                           usb_power ? usb_power : cJSON_CreateNull());
     cJSON_AddItemToObject(health, "metrics", metrics);
-    if (wifi_ssid[0]) {
+#if CONFIG_HOMEHUB_TUNNEL
+    cJSON_AddBoolToObject(health, "tunnel_connected", noise_tunnel_is_connected());
+    // tunnel_connected only means the stream is open. Idle time and counters
+    // show whether it is passing traffic. No control-side idle time: this
+    // request itself just arrived on control.
+    tunnel_stats_t tun_stats;
+    tunnel_netif_get_stats(&tun_stats);
+    cJSON *tunnel = cJSON_CreateObject();
+    uint32_t tun_idle_s = noise_tunnel_rx_idle_s();
+    if (tun_idle_s != UINT32_MAX) {
+        cJSON_AddNumberToObject(tunnel, "rx_idle_seconds", tun_idle_s);
+    }
+    cJSON_AddNumberToObject(tunnel, "rx_packets", tun_stats.rx_pkts);
+    cJSON_AddNumberToObject(tunnel, "rx_bytes", tun_stats.rx_bytes);
+    cJSON_AddNumberToObject(tunnel, "tx_packets", tun_stats.tx_pkts);
+    cJSON_AddNumberToObject(tunnel, "tx_bytes", tun_stats.tx_bytes);
+    cJSON_AddNumberToObject(tunnel, "tx_dropped", tun_stats.tx_dropped);
+    cJSON_AddItemToObject(health, "tunnel", tunnel);
+#endif
+    link_events_add_json(health, "connectivity_events",
+                         for_bug_report ? LINK_EVENTS_CAPACITY
+                                        : LINK_EVENTS_HEALTH_MAX);
+    if (!for_bug_report && wifi_ssid[0]) {
         cJSON_AddStringToObject(health, "network_ssid", wifi_ssid);
     }
     const esp_app_desc_t *desc = esp_app_get_description();
     cJSON_AddStringToObject(health, "version",
                             desc ? desc->version : "unknown");
+    return health;
+}
 
+static void send_device_health(
+    noise_ctrl_session_generation_t session_generation,
+    const char *request_id) {
+    cJSON *health = noise_ctrl_device_health_json(false);
+    if (!health) return;
     char *payload = cJSON_PrintUnformatted(health);
     cJSON_Delete(health);
     if (!payload) return;
@@ -1868,66 +1942,143 @@ static void reconnect_delay(uint32_t delay_ms) {
 
 // ---- Session loop -----------------------------------------------------------
 
+// A /link-control message cut across BodyChunks, held for its session until
+// the rest arrives. Bytes of one message held at most: one longer is skipped
+// whole (logged), so the stream stays in step.
+static constexpr uint32_t kCtrlRxMaxHeld = 32 * 1024;
+static struct {
+    noise_ctrl_session_generation_t generation;
+    uint8_t head[4];       // a length prefix cut short
+    size_t head_len;
+    uint8_t *body;         // a message cut short: body_have of body_len bytes
+    uint32_t body_len, body_have;
+    uint32_t skip;         // bytes left of a message too long to hold
+} s_ctrl_rx;
+
+// The session ended: free a message it left cut short.
+static void drop_held_control_message(void) {
+    free(s_ctrl_rx.body);
+    s_ctrl_rx = {};
+}
+
 // Process one inbound RX body-chunk message from the server. The Noise layer
 // gives us reassembled service frames; inside is a stream-1 BodyChunk whose
-// data is one or more u32-LE prefixed JSON messages.
+// data carries u32-LE prefixed JSON messages. The stream is bytes: a message
+// may start in one BodyChunk and end in a later one (the Linux client buffers
+// it the same way), so a partial one waits for the rest, for this session
+// only.
 static void process_inbound_body_chunk(
     ConstByteSpan data,
     noise_ctrl_session_generation_t session_generation) {
+    auto &rx = s_ctrl_rx;
+    if (rx.generation != session_generation) {
+        drop_held_control_message();
+        rx.generation = session_generation;
+    }
+    auto handle = [&](const uint8_t *p, uint32_t msg_len) {
+        // Detect the link.register reply (id matches our request) so the
+        // caller can open the tunnel stream only once the server has
+        // recorded this connection's device registration.
+        if (!s_register_acked && s_register_req_id[0]) {
+            cJSON *msg = cJSON_ParseWithLength(
+                reinterpret_cast<const char *>(p), msg_len);
+            if (msg) {
+                cJSON *id = cJSON_GetObjectItem(msg, "id");
+                if (cJSON_IsString(id) && id->valuestring
+                    && strcmp(id->valuestring, s_register_req_id) == 0) {
+                    cJSON *failure = cJSON_GetObjectItem(msg, "error");
+                    if (failure && !cJSON_IsNull(failure) && !cJSON_IsFalse(failure)) {
+                        // Not registered, so the server would refuse the
+                        // tunnel and the Muse can't invoke this device.
+                        cJSON *reason = cJSON_IsObject(failure)
+                            ? cJSON_GetObjectItem(failure, "message") : failure;
+                        ESP_LOGE(TAG, "link.register rejected: %s",
+                                 cJSON_IsString(reason) && reason->valuestring
+                                     ? reason->valuestring : "no reason given");
+                    } else {
+                        s_register_acked = true;
+                        ESP_LOGI(TAG, "link.register acked; tunnel may open");
+                        cJSON *type = cJSON_GetObjectItem(msg, "type");
+                        cJSON *reply = cJSON_GetObjectItem(msg, "result");
+                        cJSON *status = cJSON_GetObjectItem(reply, "status");
+                        s_heartbeat_registered = cJSON_IsString(type)
+                            && strcmp(type->valuestring, "res") == 0
+                            && cJSON_IsString(status)
+                            && strcmp(status->valuestring, "registered") == 0
+                            && !failure;
+                    }
+                }
+                cJSON_Delete(msg);
+            }
+        }
+        handle_invoke_request(reinterpret_cast<const char *>(p), msg_len,
+                              session_generation);
+    };
+    // A message of msg_len bytes whose first bytes come next: held, or
+    // skipped if it can't be.
+    auto start_partial = [&](uint32_t msg_len) {
+        rx.body = msg_len <= kCtrlRxMaxHeld ? static_cast<uint8_t *>(malloc(msg_len)) : nullptr;
+        if (!rx.body) {
+            ESP_LOGW(TAG, "inbound control message of %u bytes too long to hold; skipping it",
+                     (unsigned)msg_len);
+            rx.skip = msg_len;
+            return;
+        }
+        rx.body_len = msg_len;
+        rx.body_have = 0;
+    };
     const uint8_t *p = data.data();
     size_t remaining = data.size();
 
-    while (remaining >= 4) {
-        uint32_t msg_len = static_cast<uint32_t>(p[0])
-                         | (static_cast<uint32_t>(p[1]) << 8)
-                         | (static_cast<uint32_t>(p[2]) << 16)
-                         | (static_cast<uint32_t>(p[3]) << 24);
-        p += 4;
-        remaining -= 4;
-        if (msg_len > remaining) {
-            ESP_LOGW(TAG, "truncated inbound message: want %u, have %u",
-                     (unsigned)msg_len, (unsigned)remaining);
-            break;
+    while (remaining > 0) {
+        if (rx.skip) {
+            size_t n = remaining < rx.skip ? remaining : rx.skip;
+            rx.skip -= static_cast<uint32_t>(n);
+            p += n;
+            remaining -= n;
+            continue;
         }
-        if (msg_len > 0) {
-            // Detect the link.register reply (id matches our request) so the
-            // caller can open the tunnel stream only once the server has
-            // recorded this connection's device registration.
-            if (!s_register_acked && s_register_req_id[0]) {
-                cJSON *msg = cJSON_ParseWithLength(
-                    reinterpret_cast<const char *>(p), msg_len);
-                if (msg) {
-                    cJSON *id = cJSON_GetObjectItem(msg, "id");
-                    if (cJSON_IsString(id) && id->valuestring
-                        && strcmp(id->valuestring, s_register_req_id) == 0) {
-                        cJSON *failure = cJSON_GetObjectItem(msg, "error");
-                        if (failure && !cJSON_IsNull(failure) && !cJSON_IsFalse(failure)) {
-                            // Not registered, so the server would refuse the
-                            // tunnel and the Muse can't invoke this device.
-                            cJSON *reason = cJSON_IsObject(failure)
-                                ? cJSON_GetObjectItem(failure, "message") : failure;
-                            ESP_LOGE(TAG, "link.register rejected: %s",
-                                     cJSON_IsString(reason) && reason->valuestring
-                                         ? reason->valuestring : "no reason given");
-                        } else {
-                            s_register_acked = true;
-                            ESP_LOGI(TAG, "link.register acked; tunnel may open");
-                            cJSON *type = cJSON_GetObjectItem(msg, "type");
-                            cJSON *reply = cJSON_GetObjectItem(msg, "result");
-                            cJSON *status = cJSON_GetObjectItem(reply, "status");
-                            s_heartbeat_registered = cJSON_IsString(type)
-                                && strcmp(type->valuestring, "res") == 0
-                                && cJSON_IsString(status)
-                                && strcmp(status->valuestring, "registered") == 0
-                                && !failure;
-                        }
-                    }
-                    cJSON_Delete(msg);
-                }
+        if (rx.body) {
+            size_t n = rx.body_len - rx.body_have;
+            if (n > remaining) n = remaining;
+            memcpy(rx.body + rx.body_have, p, n);
+            rx.body_have += static_cast<uint32_t>(n);
+            p += n;
+            remaining -= n;
+            if (rx.body_have == rx.body_len) {
+                handle(rx.body, rx.body_len);
+                free(rx.body);
+                rx.body = nullptr;
             }
-            handle_invoke_request(reinterpret_cast<const char *>(p), msg_len,
-                                  session_generation);
+            continue;
         }
+        uint32_t msg_len;
+        if (rx.head_len || remaining < 4) {
+            size_t n = 4 - rx.head_len;
+            if (n > remaining) n = remaining;
+            memcpy(rx.head + rx.head_len, p, n);
+            rx.head_len += n;
+            p += n;
+            remaining -= n;
+            if (rx.head_len < 4) break;
+            rx.head_len = 0;
+            msg_len = static_cast<uint32_t>(rx.head[0])
+                    | (static_cast<uint32_t>(rx.head[1]) << 8)
+                    | (static_cast<uint32_t>(rx.head[2]) << 16)
+                    | (static_cast<uint32_t>(rx.head[3]) << 24);
+        } else {
+            msg_len = static_cast<uint32_t>(p[0])
+                    | (static_cast<uint32_t>(p[1]) << 8)
+                    | (static_cast<uint32_t>(p[2]) << 16)
+                    | (static_cast<uint32_t>(p[3]) << 24);
+            p += 4;
+            remaining -= 4;
+        }
+        if (msg_len > remaining) {
+            start_partial(msg_len);
+            continue;
+        }
+        if (msg_len > 0) handle(p, msg_len);
         p += msg_len;
         remaining -= msg_len;
     }
@@ -1954,8 +2105,89 @@ static void idle_wait(esp_tls_t *tls, uint64_t last_busy_us) {
     lwip_select(fd + 1, &rd, nullptr, nullptr, &tv);
 }
 
+// Link's control stream ends (end_body on its Response or a BodyChunk) only
+// when the VM closes this device's control channel. The device is then no
+// longer registered, and nothing else would notice: WebSocket pongs keep the
+// connection looking alive. End the session so it reconnects and registers
+// again.
+static bool control_stream_ended(const DecodedServiceFrame &frame) {
+    if (frame.stream_id != CTRL_STREAM_ID) return false;
+    if (frame.kind == ServiceFrameKind::BodyChunk) return frame.body_chunk.end_body;
+    if (frame.kind == ServiceFrameKind::Response) return frame.response.end_body;
+    return false;
+}
+
+// Connectivity history: failed attempts between sessions are summarized in
+// the next session_up rather than recorded one by one. noise_ctrl_task-owned.
+static uint32_t s_failed_attempts = 0;
+static const char *s_last_attempt_failure = "";
+static uint64_t s_session_down_us = 0;
+
+static void note_attempt_failed(const char *reason) {
+    ++s_failed_attempts;
+    s_last_attempt_failure = reason;
+}
+
+#if CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS
+// TLS session resumption for the VM WebSocket (CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS):
+// a reconnect offers the last session's id (or RFC 5077 ticket), and an edge
+// that kept it resumes, skipping the certificate chain and the ECDHE. The
+// server was verified against the CA bundle when the session was made; a
+// server that doesn't resume falls back to a full handshake, verified against
+// the same bundle (crt_bundle_attach stays set). Kept per host: a session is
+// never offered to another one. Session-task-owned.
+struct tls_resume_t {
+    esp_tls_client_session_t *session;
+    char *host;   // the host it was made with (heap copy)
+};
+
+static tls_resume_t s_tls_resume;
+
+static void tls_resume_forget(tls_resume_t *t) {
+    if (t->session) esp_tls_free_client_session(t->session);
+    free(t->host);
+    t->session = nullptr;
+    t->host = nullptr;
+}
+
+static void tls_resume_offer(tls_resume_t *t, const char *host, esp_tls_cfg_t *cfg) {
+    if (t->session && (!t->host || strcmp(t->host, host) != 0)) tls_resume_forget(t);
+    cfg->client_session = t->session;
+}
+
+// After a successful handshake: keep this connection's session for the next.
+static void tls_resume_keep(tls_resume_t *t, const char *host, esp_tls_t *tls) {
+    size_t before = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    esp_tls_client_session_t *fresh = esp_tls_get_client_session(tls);
+    char *copy = fresh ? strdup(host) : nullptr;
+    if (!copy) {   // no memory: no resumption next time, nothing else changes
+        if (fresh) esp_tls_free_client_session(fresh);
+        tls_resume_forget(t);
+        return;
+    }
+    tls_resume_forget(t);
+    t->session = fresh;
+    t->host = copy;
+    ESP_LOGI(TAG, "TLS session kept for resumption: %d B of internal RAM",
+             (int)before - (int)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+}
+
+// After a failed connect. One that never reached TLS (DNS, the TCP connect or
+// a proxy failed, as while Wi-Fi is down) is still in ESP_TLS_INIT and says
+// nothing about the session: keep it, so the reconnect still resumes. Once TLS
+// began (a handshake or verification error, or a server refusing the offered
+// session), the session may be what failed: never retry with it.
+static void tls_resume_failed(tls_resume_t *t, esp_tls_t *tls) {
+    esp_tls_conn_state_t state = ESP_TLS_FAIL;
+    if (esp_tls_get_conn_state(tls, &state) != ESP_OK || state != ESP_TLS_INIT) tls_resume_forget(t);
+}
+#endif
+
 static session_result_t run_session(stack_monitor_t *stack) {
     session_result_t result = SESSION_FAILED;
+    const char *end_reason = "stopped";
+    bool went_silent = false;  // torn down because nothing came back from the VM
+    uint64_t session_up_us = 0;
     uint8_t *ws_buf = nullptr, *rx_buf = nullptr;
     uint8_t *svc_scratch = nullptr, *env_scratch = nullptr;
     uint8_t *tf_scratch = nullptr, *sr_scratch = nullptr;
@@ -1963,24 +2195,47 @@ static session_result_t run_session(stack_monitor_t *stack) {
     pending_json_body control_tx;
     identity_fetch identity = {};
 
-    // 1. TLS connect
-    esp_tls_t *tls = esp_tls_init();
+    // 1. TLS connect. One copy of the host for the whole handshake: setup can
+    // rewrite s_noise_host from another task (noise_ctrl_set_host()), and a
+    // kept session must be filed under the host it was made with.
+    char *tls_host = strdup(s_noise_host);
+    esp_tls_t *tls = tls_host ? esp_tls_init() : nullptr;
     if (!tls) {
+        free(tls_host);
         ESP_LOGE(TAG, "esp_tls_init failed");
+        note_attempt_failed("TLS init failed");
         return SESSION_FAILED;
     }
     esp_tls_cfg_t cfg = {};
-    cfg.crt_bundle_attach = esp_crt_bundle_attach;
+    cfg.crt_bundle_attach = esp_crt_bundle_attach;   // a fallback full handshake verifies as always
     cfg.timeout_ms = 15000;
+#if CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS
+    tls_resume_offer(&s_tls_resume, tls_host, &cfg);
+#endif
+    int64_t tls_t0 = esp_timer_get_time();
 
-    int r = esp_tls_conn_new_sync(s_noise_host, static_cast<int>(strlen(s_noise_host)),
+    int r = esp_tls_conn_new_sync(tls_host, static_cast<int>(strlen(tls_host)),
                                   NOISE_PORT, &cfg, tls);
     if (r != 1) {
         ESP_LOGE(TAG, "TLS connect failed: %d", r);
+#if CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS
+        tls_resume_failed(&s_tls_resume, tls);
+#endif
         esp_tls_conn_destroy(tls);
+        free(tls_host);
+        note_attempt_failed("TLS connect failed");
         return SESSION_FAILED;
     }
-    ESP_LOGI(TAG, "TLS connected to %s:%d (vm_id=%s)", s_noise_host, NOISE_PORT, s_vm_id);
+    {
+        bool offered = false;
+#if CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS
+        offered = cfg.client_session != nullptr;
+        tls_resume_keep(&s_tls_resume, tls_host, tls);
+#endif
+        ESP_LOGI(TAG, "TLS connected to %s:%d (vm_id=%s) in %lld ms%s", tls_host, NOISE_PORT, s_vm_id,
+                 (long long)((esp_timer_get_time() - tls_t0) / 1000), offered ? ", last session offered" : "");
+        free(tls_host);
+    }
     // Send each write at once. With Nagle's algorithm on, a small write (a
     // tunnel batch holding a lone handshake packet or a short reply) waited
     // until everything sent before it was acknowledged, adding ~100 ms to
@@ -2003,6 +2258,9 @@ static session_result_t run_session(stack_monitor_t *stack) {
         // blip. Saying so takes the 60s auth backoff instead of the 15s
         // network cap, and raises ws_auth_failed so app.c re-fetches the
         // token from fetch_vms — the only thing that can actually fix it.
+        note_attempt_failed(upgrade == NOISE_UPGRADE_AUTH_REJECTED
+                                ? "WebSocket upgrade auth rejected"
+                                : "WebSocket upgrade failed");
         return upgrade == NOISE_UPGRADE_AUTH_REJECTED ? SESSION_AUTH_FAILED
                                                      : SESSION_FAILED;
     }
@@ -2044,6 +2302,7 @@ static session_result_t run_session(stack_monitor_t *stack) {
     if (!ws_buf || !rx_buf || !svc_scratch || !env_scratch
         || !tf_scratch || !sr_scratch) {
         ESP_LOGE(TAG, "session buffer alloc failed");
+        end_reason = "session buffer alloc failed";
         goto cleanup;
     }
 
@@ -2053,6 +2312,7 @@ static session_result_t run_session(stack_monitor_t *stack) {
     if (!noise_handshake(tls, session, ws_buf, ws_buf_size)) {
         ESP_LOGE(TAG, "Noise handshake failed");
         result = SESSION_AUTH_FAILED;
+        end_reason = "Noise handshake failed";
         goto cleanup;
     }
     session_generation = noise_ctrl_next_session_generation(
@@ -2073,9 +2333,13 @@ static session_result_t run_session(stack_monitor_t *stack) {
         if (!open_sws.ok()) {
             ESP_LOGE(TAG, "StartOutboundApplicationRequest failed: %s",
                      open_sws.status().str());
+            end_reason = "control stream open failed";
             goto cleanup;
         }
-        if (!flush_outbound(tls, session, ws_buf)) goto cleanup;
+        if (!flush_outbound(tls, session, ws_buf)) {
+            end_reason = "control stream open failed";
+            goto cleanup;
+        }
         ESP_LOGI(TAG, "opened POST /link-control stream");
     }
 
@@ -2101,6 +2365,7 @@ static session_result_t run_session(stack_monitor_t *stack) {
                      (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_DMA),
                      (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_DMA));
+            end_reason = "link.register build failed";
             goto cleanup;
         }
         control_tx = {reg_json, strlen(reg_json), 0, false, session_generation};
@@ -2112,6 +2377,7 @@ static session_result_t run_session(stack_monitor_t *stack) {
         int sockfd = -1;
         if (esp_tls_get_conn_sockfd(tls, &sockfd) != ESP_OK || sockfd < 0) {
             ESP_LOGE(TAG, "get_conn_sockfd failed");
+            end_reason = "socket setup failed";
             goto cleanup;
         }
         int flags = lwip_fcntl(sockfd, F_GETFL, 0);
@@ -2120,6 +2386,16 @@ static session_result_t run_session(stack_monitor_t *stack) {
 
     s_connected = true;
     notify_status("ws_connected");
+    session_up_us = esp_timer_get_time();
+    if (s_failed_attempts) {
+        link_events_record(LINK_EVENT_SESSION_UP,
+                           "established after %us: %u failed attempts, last: %s",
+                           (unsigned)((session_up_us - s_session_down_us) / 1000000),
+                           (unsigned)s_failed_attempts, s_last_attempt_failure);
+    } else {
+        link_events_record(LINK_EVENT_SESSION_UP, "established");
+    }
+    s_failed_attempts = 0;
 
     HeaderView hdr_storage[16];
     bool error = false;
@@ -2127,8 +2403,10 @@ static session_result_t run_session(stack_monitor_t *stack) {
     // last_rx_us tracks inbound liveness (app frames + keepalive pongs),
     // distinct from last_activity_us which also counts our TX.
     uint64_t last_rx_us = last_activity_us;
+    uint64_t last_ws_ping_us = 0;
     bool heartbeat_sent = false;
     uint64_t last_heartbeat_us = 0;
+    int64_t dma_held_since_us = 0, dma_held_warned_us = 0;
 
     // Tunnel data-plane stream, multiplexed on this session. Deferred: it is
     // opened from inside the loop only after the link.register reply arrives
@@ -2137,7 +2415,7 @@ static session_result_t run_session(stack_monitor_t *stack) {
     // registration and takes a 403 + slow reopen.
     tunnel_emit_ctx tun_ctx = {tls, &session, svc_scratch, env_scratch, ws_buf};
     noise_tunnel_emit_t tun_emit = {&tun_ctx, tunnel_open_stream, tunnel_send_body,
-                                    tunnel_send_body_inplace};
+                                    tunnel_send_body_inplace, tunnel_reset_stream};
     bool tunnel_opened = false;
     uint64_t last_busy_us = esp_timer_get_time();
 
@@ -2149,6 +2427,7 @@ static session_result_t run_session(stack_monitor_t *stack) {
         if (SHOW_AGENT_NAME && !identity.requested && s_register_acked) {
             identity.requested = true;
             if (!identity_request(tls, session, svc_scratch, env_scratch, ws_buf)) {
+                end_reason = "identity request failed";
                 error = true;
                 break;
             }
@@ -2192,6 +2471,7 @@ static session_result_t run_session(stack_monitor_t *stack) {
                         static_cast<size_t>(n) > SVC_FRAME_SCRATCH + CryptoBackend::kAes256GcmTagSize) {
                         s_req_too_large = true;
                     }
+                    end_reason = "inbound frame rejected";
                     error = true;
                     break;
                 }
@@ -2215,11 +2495,21 @@ static session_result_t run_session(stack_monitor_t *stack) {
                         if (is_tunnel) {
                             // Tunnel stream reset is non-fatal for the control
                             // session; drop the tunnel and keep control alive.
-                            ESP_LOGW(TAG, "server reset tunnel stream");
-                            noise_tunnel_on_session_down();
+                            // The reason is bytes off the wire: printable ASCII
+                            // only, capped. The code alone doesn't say which of
+                            // the server's ProtocolError cases this was.
+                            char reason[RESET_REASON_MAX + 1];
+                            copy_reset_reason(frame.reset.reason, reason, sizeof(reason));
+                            ESP_LOGW(TAG, "server reset tunnel stream: code=%d reason=\"%s\"",
+                                     (int)frame.reset.code, reason);
+                            char why[TUNNEL_FAILURE_MAX];
+                            snprintf(why, sizeof(why), "server reset stream, code=%d%s%s",
+                                     (int)frame.reset.code, reason[0] ? ": " : "", reason);
+                            noise_tunnel_on_server_drop(why);
                         } else {
                             ESP_LOGW(TAG, "server reset stream %lld",
                                      (long long)frame.stream_id);
+                            end_reason = "server reset control stream";
                             error = true;
                             break;
                         }
@@ -2230,22 +2520,38 @@ static session_result_t run_session(stack_monitor_t *stack) {
                             if (is_tunnel) {
                                 ESP_LOGW(TAG, "server rejected /link-tunnel: %d",
                                          frame.response.status);
-                                noise_tunnel_on_session_down();
+                                char why[TUNNEL_FAILURE_MAX];
+                                snprintf(why, sizeof(why), "server rejected open: %d",
+                                         (int)frame.response.status);
+                                noise_tunnel_on_server_drop(why);
                             } else {
                                 ESP_LOGE(TAG, "server rejected /link-control: %d",
                                          frame.response.status);
+                                end_reason = "server rejected /link-control";
                                 error = true;
                                 break;
                             }
+                        } else if (frame.stream_id == CTRL_STREAM_ID) {
+                            // A Response's inline body carries messages too.
+                            process_inbound_body_chunk(frame.response.body,
+                                                       session_generation);
                         }
+                    }
+                    if (control_stream_ended(frame)) {
+                        ESP_LOGW(TAG, "server ended /link-control");
+                        end_reason = "server ended control stream";
+                        error = true;
+                        break;
                     }
                 }
             } else if (n == 0) {
                 ESP_LOGI(TAG, "peer closed");
+                end_reason = "server closed connection";
                 error = true;
                 break;
             } else if (n == -1) {
                 ESP_LOGW(TAG, "rx error");
+                end_reason = "socket read error";
                 error = true;
                 break;
             } else if (n == -3) {
@@ -2305,6 +2611,7 @@ static session_result_t run_session(stack_monitor_t *stack) {
                 if (control_tx.is_heartbeat) {
                     ESP_LOGW(TAG, "heartbeat send failed");
                 }
+                end_reason = "control send failed";
                 error = true;
                 break;
             }
@@ -2326,6 +2633,32 @@ static session_result_t run_session(stack_monitor_t *stack) {
                 clear_pending_json_body(control_tx);
             }
         }
+        // A control message Link holds back while DMA-capable RAM is under its
+        // reserve (the registration, a command's result) otherwise waits
+        // silently, and a held registration leaves the device offline in
+        // Muse: say so every 5 s while it does. The heap is only sampled
+        // while something waits.
+        {
+            size_t dma_free = 0;
+            bool held = (control_tx.json || uxQueueMessagesWaiting(s_result_q))
+                        && (!noise_tx_has_dma_headroom(&dma_free)
+                            || !noise_tx_has_contiguous_dma_headroom());
+            int64_t now = esp_timer_get_time();
+            if (!held) {
+                dma_held_since_us = 0;
+            } else if (!dma_held_since_us) {
+                dma_held_since_us = now;
+                dma_held_warned_us = now;
+            } else if (now - dma_held_warned_us >= 5000000) {
+                dma_held_warned_us = now;
+                ESP_LOGW(TAG, "%s held for %d s: DMA-capable RAM is short (%u bytes free; sending needs %u)",
+                         !control_tx.json ? "a command result"
+                         : control_tx.is_registration ? "link.register"
+                         : control_tx.is_heartbeat ? "link.heartbeat" : "a control message",
+                         (int)((now - dma_held_since_us) / 1000000), (unsigned)dma_free,
+                         (unsigned)NOISE_TX_DMA_RESERVE_BYTES);
+            }
+        }
 
 #if CONFIG_HOMEHUB_DAEMON_REQUESTS
         {
@@ -2344,8 +2677,10 @@ static session_result_t run_session(stack_monitor_t *stack) {
         // Retry opening the tunnel stream if it went down while control is up
         // (e.g. transient backend 503). Rate-limited internally. Only after the
         // initial post-register open, so we never race registration.
-        if (tunnel_opened) {
-            noise_tunnel_maybe_reopen(&tun_emit);
+        if (tunnel_opened && !noise_tunnel_maybe_reopen(&tun_emit)) {
+            end_reason = "tunnel reopen failed";
+            error = true;
+            break;
         }
 
         // TX: drain the tunnel batch queue (multiplexed on this session).
@@ -2354,6 +2689,7 @@ static session_result_t run_session(stack_monitor_t *stack) {
             did = true;
             last_activity_us = esp_timer_get_time();
         } else if (tun_sent < 0) {
+            end_reason = "tunnel TX failed or stalled";
             error = true;
             break;
         }
@@ -2364,6 +2700,19 @@ static session_result_t run_session(stack_monitor_t *stack) {
         // internally, so it's safe to call every loop iteration.
         if (tunnel_opened) {
             noise_tunnel_tick(&tun_emit);
+            // If nothing at all has arrived since the oldest unanswered tunnel
+            // ping, not even the pong to the WebSocket ping sent after it, the
+            // connection itself is dead (typically a WAN drop leaving TCP
+            // half-open). Reopening the tunnel on it can't work, so reconnect
+            // now instead of waiting out RX_IDLE_TIMEOUT_MS.
+            const uint64_t unanswered_ping_us = noise_tunnel_take_unanswered_timeout();
+            if (unanswered_ping_us && last_rx_us < unanswered_ping_us) {
+                ESP_LOGW(TAG, "tunnel keepalive unanswered and nothing received since; reconnecting");
+                end_reason = "no response from VM (tunnel keepalive)";
+                went_silent = true;
+                error = true;
+                break;
+            }
         }
 
         // A seal failure permanently poisons Noise, including failures from
@@ -2371,6 +2720,7 @@ static session_result_t run_session(stack_monitor_t *stack) {
         // WS pings can still succeed and otherwise keep a dead session alive.
         if (!session.isEstablished()) {
             ESP_LOGW(TAG, "Noise session no longer established; reconnecting");
+            end_reason = "Noise session broke";
             error = true;
             break;
         }
@@ -2379,16 +2729,37 @@ static session_result_t run_session(stack_monitor_t *stack) {
         // directions see traffic and middlebox idle timers (which drop the
         // idle server→device path otherwise) stay reset. This keeps the whole
         // WebSocket transport alive; Noise session health is checked above.
-        if (!did) {
-            uint64_t idle_us = esp_timer_get_time() - last_activity_us;
-            if (idle_us >= static_cast<uint64_t>(KEEPALIVE_INTERVAL_MS) * 1000) {
+        // Ping when we've sent nothing for the interval, or when nothing has
+        // come back for it even while we keep sending (pong proves the path).
+        {
+            const uint64_t now_us = esp_timer_get_time();
+            const uint64_t interval_us = static_cast<uint64_t>(KEEPALIVE_INTERVAL_MS) * 1000;
+            const uint64_t rx_idle_us = now_us - last_rx_us;
+            if (rx_idle_us >= static_cast<uint64_t>(RX_IDLE_TIMEOUT_MS) * 1000) {
+                ESP_LOGW(TAG, "nothing received for %llus; reconnecting",
+                         (unsigned long long)(rx_idle_us / 1000000));
+                end_reason = "no response from VM";
+                went_silent = true;
+                error = true;
+                break;
+            }
+            bool tx_idle = !did && now_us - last_activity_us >= interval_us;
+            bool rx_idle = rx_idle_us >= interval_us && now_us - last_ws_ping_us >= interval_us;
+            // A tunnel ping unanswered with nothing received since: ping once
+            // more, so a live connection answers before the tunnel keepalive
+            // timeout above decides between a tunnel reopen and a reconnect.
+            const uint64_t tun_ping_us = tunnel_opened ? noise_tunnel_unanswered_ping_us() : 0;
+            bool tun_probe = tun_ping_us && now_us - tun_ping_us >= TUN_PING_PROBE_US
+                             && last_rx_us < tun_ping_us && last_ws_ping_us < tun_ping_us;
+            if (tx_idle || rx_idle || tun_probe) {
                 if (!ws_send_ping(tls)) {
                     ESP_LOGW(TAG, "keepalive ping failed");
+                    end_reason = "WebSocket ping failed";
                     error = true;
                     break;
                 }
                 ESP_LOGD(TAG, "keepalive ping sent");
-                last_activity_us = esp_timer_get_time();
+                last_activity_us = last_ws_ping_us = now_us;
                 did = true;
             }
         }
@@ -2406,6 +2777,14 @@ static session_result_t run_session(stack_monitor_t *stack) {
     noise_tunnel_on_session_down();
     ESP_LOGI(TAG, "session ending (rx idle %llus at teardown)",
              (unsigned long long)((esp_timer_get_time() - last_rx_us) / 1000000));
+    s_session_down_us = esp_timer_get_time();
+    link_events_record(LINK_EVENT_SESSION_DOWN, "%s after %us up, rx idle %us",
+                       end_reason,
+                       (unsigned)((s_session_down_us - session_up_us) / 1000000),
+                       (unsigned)((s_session_down_us - last_rx_us) / 1000000));
+    // Silence alone can't say which hop failed; check the internet while the
+    // reconnect runs.
+    if (went_silent) link_probe_on_stall();
     notify_status("ws_disconnected");
     // Clean exit (s_running went false) — no backoff needed.
     if (!error) result = SESSION_OK;
@@ -2413,6 +2792,7 @@ static session_result_t run_session(stack_monitor_t *stack) {
 
 cleanup:
     clear_pending_json_body(control_tx);
+    drop_held_control_message();
     free(ws_buf);
     free(identity.body);
     free(rx_buf);
@@ -2421,6 +2801,7 @@ cleanup:
     free(tf_scratch);
     free(sr_scratch);
     esp_tls_conn_destroy(tls);
+    if (!session_up_us) note_attempt_failed(end_reason);
     return result;
 }
 

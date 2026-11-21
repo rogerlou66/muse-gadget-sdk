@@ -17,6 +17,7 @@
 #include "app.h"
 #include "esp_log.h"
 #include "diagnostic_log.h"
+#include "link_events.h"
 #if CONFIG_MUSE_ENABLED
 #include "muse_glue.h"
 #endif
@@ -28,6 +29,9 @@ void app_main(void) {
                  "support log capture disabled: PSRAM unavailable");
     }
 #endif
+    if (!link_events_init()) {
+        ESP_LOGW("link.main", "connectivity history disabled: PSRAM unavailable");
+    }
     ESP_LOGI("link.main", CONFIG_GADGET_PRODUCT_NAME " starting");
 #if CONFIG_MUSE_ENABLED
     muse_glue_start();

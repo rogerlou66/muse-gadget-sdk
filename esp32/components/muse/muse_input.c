@@ -34,6 +34,7 @@
 #include "muse_battery.h"
 #include "muse_ble.h"
 #include "muse_board.h"
+#include "esp_timer.h"
 #include "muse_button_gestures.h"
 #include "muse_chat.h"
 #include "muse_console.h"
@@ -78,6 +79,7 @@ static QueueHandle_t s_queue;
 static bool (*s_console_hook)(const char *line);
 static TaskHandle_t s_input;
 static bool s_talk_down;
+static int64_t s_talk_released_us;
 /* A push-to-talk press the voice task hasn't taken up yet: the speaker
  * button already ends the call it will start. Each such DOWN sets a mark of
  * its own and carries it; the voice task clears a mark only by that id, so
@@ -265,8 +267,13 @@ static void aux_key(bool pressed, bool edge)
 
 /* Talk button: push-to-talk, or Select while the menu is open. Asleep, the
  * press wakes and is posted as a waking one: muse_voice records only if it's
- * still held once awake. */
-static void talk_button(unsigned ev)
+ * still held once awake. A display-only board (no audio_init or mic_init)
+ * runs no voice task to take presses off the queue, so there the press only
+ * wakes, selects or confirms pairing. Pairing takes a press that began after
+ * its prompt: only a press's own edge can confirm (`can_confirm`; not a press
+ * reported after its hold, MUSE_BTN_TALK_HELD or the Watcher's wheel), with
+ * the time the control was last let go. */
+static void talk_input(unsigned ev, bool can_confirm)
 {
     bool talk_down = s_talk_down;
     static bool swallow;
@@ -297,7 +304,7 @@ static void talk_button(unsigned ev)
         released = false;
     }
     if (!talk_down && !swallow && (ev & MUSE_BTN_TALK_PRESS)) {
-        if (muse_link_talk_press()) {
+        if (can_confirm && muse_link_confirm_press(s_talk_released_us)) {
             /* Confirmed a Muse app pairing (Link's setup button). */
             muse_state_poke();
             swallow = true;
@@ -326,6 +333,14 @@ static void talk_button(unsigned ev)
     }
 #endif
     s_talk_down = talk_down;
+    if (ev & MUSE_BTN_TALK_RELEASE) {
+        s_talk_released_us = esp_timer_get_time();   /* after this event's press */
+    }
+}
+
+static void talk_button(unsigned ev)
+{
+    talk_input(ev, !(ev & MUSE_BTN_TALK_HELD));
 }
 
 static void finish_toggle_recording(void)

@@ -1927,12 +1927,20 @@ void muse_ui_preview_brightness(int pct)
 
 bool muse_ui_image_size(int *w, int *h)
 {
-    if (!s_ready || !heap_caps_get_total_size(MALLOC_CAP_SPIRAM)) {
+    if (!heap_caps_get_total_size(MALLOC_CAP_SPIRAM)) {
         return false;
     }
-    *w = s_w;
-    *h = s_h;
-    return true;
+    if (s_ready) {
+        *w = s_w;
+        *h = s_h;
+        return true;
+    }
+    if (muse_board && muse_board->width > 0 && muse_board->height > 0) {
+        *w = muse_board->width;
+        *h = muse_board->height;
+        return true;
+    }
+    return false;
 }
 
 bool muse_ui_image_draw(int x, int y, int w, int h, const uint16_t *pixels)
@@ -1948,9 +1956,17 @@ bool muse_ui_image_draw(int x, int y, int w, int h, const uint16_t *pixels)
             xSemaphoreGive(s_image_mutex);
             return false;
         }
-        /* Now, not when it's shown: asleep, the display may be paused (muse_input.c). */
+#if CONFIG_MUSE_WATCHER_CAMERA
+        /* Keep camera preview behaviour on the older Watcher driver. */
         muse_state_set_asleep(false);
+#endif
     }
+#if !CONFIG_MUSE_WATCHER_CAMERA
+    /* Every remote image draw wakes and refreshes the activity clock, even
+     * when it reuses an image buffer allocated before the screen slept. */
+    muse_state_set_asleep(false);
+    muse_state_poke();
+#endif
     const uint8_t *src = (const uint8_t *)pixels;
     for (int row = 0; row < h; row++) {
         uint16_t *dst = s_image_buf + (size_t)(y + row) * s_w + x;

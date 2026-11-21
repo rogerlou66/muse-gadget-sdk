@@ -35,6 +35,7 @@
 #include "noise_control.h"
 #include "sdk_token_console.h"
 #include "muse_input.h"
+#include "token_fp.h"
 #include "stack_monitor.h"
 #include "wifi_known.h"
 #include "wifi_mgr.h"
@@ -404,7 +405,8 @@ static bool op_hatch_vm(const char *want_vm, char *vm_id, size_t id_cap, char *v
 // needs a restart, as when it's set over serial (sdk_token_console.h).
 static bool op_sdk_token_set(const char *token) {
     if (!identity_set_sdk_token(token)) return false;
-    ESP_LOGI(TAG, "SDK token %.12s set in settings, restarting to use it", token);
+    char fp[TOKEN_FP_TEXT_LEN];
+    ESP_LOGI(TAG, "SDK token (%s) set in settings, restarting to use it", token_fp_text(token, fp));
     esp_restart();
     return true;
 }
@@ -413,8 +415,8 @@ static bool op_sdk_token_changed(void) {
     return identity_sdk_token_changed_since_pairing(NULL, 0);
 }
 
-static bool op_talk_press(void) {
-    return app_confirm_pairing_press();
+static bool op_talk_press(int64_t pressed_after_us) {
+    return app_confirm_pairing_press(pressed_after_us);
 }
 
 static void op_reset_setup(void) {
@@ -519,6 +521,7 @@ static void keeper_task(void *arg) {
     int64_t away_backoff = AWAY_MIN_US;
     uint32_t pending = KEEP_BLE;
     bool napped = false;
+    bool wifi_stopped = false;
     bool setup_done = config_setup_complete();
     if (setup_done && muse_settings_ble_on()) {
         // Registered devices boot with the phone companion off; the settings
@@ -566,10 +569,15 @@ static void keeper_task(void *arg) {
 
         bool have = s_ssid[0] != '\0';
         napped = napped && s_nap;
-        if (!muse_settings_wifi_on() || !have) {
-            if (wifi_mgr_is_connected()) {
+        bool stop_wifi = !muse_settings_wifi_on() || !have;
+        wifi_stopped = wifi_stopped && stop_wifi;
+        if (stop_wifi) {
+            // A dropped connection may still have a reconnect timer pending.
+            // Cancel it once on entry, even without an IP address. Retry if a
+            // setup operation owns the gate, as for the nap below.
+            if ((!wifi_stopped || wifi_mgr_is_connected()) && app_wifi_nap()) {
                 ESP_LOGI(TAG, "wifi %s; disconnecting", have ? "off" : "forgotten");
-                wifi_mgr_disconnect();
+                wifi_stopped = true;
             }
             joined_gen = s_creds_gen;
             s_away = false;

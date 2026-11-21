@@ -20,11 +20,13 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 MUSE = ROOT / 'components/muse'
+LINK_GC = ['-Wl,-dead_strip'] if sys.platform == 'darwin' else ['-Wl,--gc-sections', '-no-pie']
 FAKE_HEADERS = [
     'esp_attr.h', 'esp_err.h', 'esp_heap_caps.h', 'esp_log.h', 'esp_timer.h',
     'esp_codec_dev.h', 'lvgl.h', 'driver/gpio.h', 'nvs.h', 'nvs_flash.h',
@@ -79,8 +81,7 @@ class StopWatchPTT(unittest.TestCase):
                 command = [*shlex.split(os.environ.get('CC', 'cc')), '-std=gnu11',
                            '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
                            '-Wno-unused-variable', '-Wno-unused-function',
-                           '-ffunction-sections', '-fdata-sections',
-                           *(['-Wl,-dead_strip'] if sys.platform == 'darwin' else ['-Wl,--gc-sections', '-no-pie']),
+                           '-ffunction-sections', '-fdata-sections', *LINK_GC,
                            '-g', '-O1', '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
                            '-include', str(ROOT / 'tests/host_compat.h'),
                            '-I', str(stage), str(source)]
