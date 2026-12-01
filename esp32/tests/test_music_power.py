@@ -23,6 +23,11 @@ class MusicPower(unittest.TestCase):
 #define MUSE_MODE_IDLE 0
 #define ESP_OK 0
 #define ESP_LOGI(...) ((void)0)
+#define NOTE_TOGGLED() false
+#define ESP_LOGW(...) ((void)0)
+typedef int muse_power_t;
+static muse_power_t muse_state_power(void) {return 0;}
+static bool muse_power_off_ok(bool battery_only, const muse_power_t *p) {return !battery_only;}
 #define ESP_LOGE(...) ((void)0)
 #define GOODBYE_MS 1200
 #define pdMS_TO_TICKS(n) (n)
@@ -44,7 +49,7 @@ static void muse_state_set_mode(int x) {(void)x;}
 static void muse_state_set_caption(const char *s) {(void)s;}
 static void vTaskDelay(int ms) {(void)ms;}
 static int off(void) {assert(interrupts==2);shutdown++;return ESP_OK;}
-static struct {int (*power_off)(void);} board={off},*muse_board=&board;
+static struct {int (*power_off)(void); bool power_off_battery_only;} board={off},*muse_board=&board;
 ''' + extract(src,'power_off')+'\n'+extract(src,'set_asleep')+r'''
 int main(void) {
  set_asleep(true,"test");assert(sleeping&&interrupts==1&&notifications==1&&!wifi);

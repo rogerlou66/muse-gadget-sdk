@@ -16,6 +16,8 @@ class RepeatImageWake(unittest.TestCase):
             functions.append(source[start:source.index('\n}\n', start)+3])
         code = r'''
 #include <assert.h>
+#include <stdatomic.h>
+static atomic_uint s_image_hide_ms;
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>

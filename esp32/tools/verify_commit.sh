@@ -62,7 +62,9 @@ CJ=$(ls -d "$HOME"/Library/Caches/Espressif/ComponentManager/*/espressif__cjson*
 mkdir -p managed_components && ln -sfn "$CJ" managed_components/espressif__cjson
 (
   . "$IDF_EXPORT" > /dev/null 2>&1 || { echo "verify_commit: $IDF_EXPORT failed" > "$LOG"; exit 1; }
-  export PATH="$(dirname "$PY"):$PATH"
+  # idf.py uses env python. Keep its SDK environment first when the suite
+  # runs under a separate Python with the bench dependencies installed.
+  export PATH="${IDF_PYTHON_ENV_PATH:+$IDF_PYTHON_ENV_PATH/bin:}$(dirname "$PY"):$PATH"
   ${TIMEOUT:+$TIMEOUT 3000} "$PY" -m unittest discover -v -s tests -p 'test_*.py' > "$LOG" 2>&1
 ); rc=$?
 echo "commit $(git log --oneline -1 | cut -c1-70): rc=$rc (logs in $LOGS)"

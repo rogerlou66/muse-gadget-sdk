@@ -4206,6 +4206,7 @@ bool muse_ui_image_draw(int x, int y, int w, int h, const uint16_t *pixels)
     if (wake) {
         /* Now, not when it's shown: asleep, the display may be paused (muse_input.c). */
         muse_state_set_asleep(false);
+        muse_state_poke();
         atomic_store(&s_image_hide_ms, 0);   /* a new image: an earlier one's timed hide isn't its own */
     }
     const uint8_t *src = (const uint8_t *)pixels;

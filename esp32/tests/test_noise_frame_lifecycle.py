@@ -70,15 +70,16 @@ int main() {
 
     def test_oversize_status_is_cleared_after_session_teardown(self):
         source = (ROOT / "main/noise_control.cpp").read_text()
-        teardown = source[source.index("static void req_fail("):
-                          source.index("static bool req_open(")]
+        teardown = source[source.index("static void req_clear("):
+                          source.index("\n}\n",source.index("static void req_end_all("))+3]
         self.run_cpp(r'''
 #include <cassert>
 #include <cstdint>
 #include <cstddef>
+#include <cstdlib>
 #define NOISE_CTRL_REQ_TOO_LARGE (-2)
 using callback = void (*)(void *,int,const uint8_t *,size_t,bool);
-struct req_stream {int id; callback cb; void *ctx;};
+struct req_stream {int id; callback cb; void *ctx; char *replay;};
 struct req_op {};
 static req_stream s_req_streams[3];
 static bool s_req_too_large;

@@ -28,6 +28,10 @@ class MuseTokenSettings(unittest.TestCase):
 #define MUSE_VM_MAX 64
 #define MUSE_HATCH_REACHABLE 1
 #define MUSE_HATCH_UNREACHABLE 2
+#define T(s) (s)
+#define muse_theme_set_style_text_color lv_obj_set_style_text_color
+#define MUSE_LINK_FP_HEX 9
+static int64_t s_host_bad_us;
 #define COLOR_OK 1
 #define COLOR_WARN 2
 #define COLOR_DIM 3
@@ -56,7 +60,7 @@ static bool muse_link_hatch_linked(void) {return paired;}
 static bool muse_link_sdk_token_changed(void) {return token_changed;}
 static int muse_link_state(void) {return 0;}
 static const char *muse_link_state_name(int state) {(void)state;return "Online";}
-static const char *muse_link_sdk_token(void) {return sdk;}
+static bool muse_link_sdk_token_fp(unsigned *len,char *fp) { if(!sdk)return false; *len=strlen(sdk);strcpy(fp,"abcd4321");return true; }
 static int64_t esp_timer_get_time(void) {return clock_us;}
 ''' + source[at:end] + r'''
 int main(void) {
@@ -71,10 +75,10 @@ int main(void) {
  explicit_token=true;tick_hatch();assert(!strcmp(s_hatch_token->value,"Set here"));
  strcpy(configured_vm,"override-vm");tick_hatch();assert(!strcmp(s_hatch_vm->value,"override-vm"));
  sdk="mgst_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
- tick_hatch();assert(!strcmp(s_hatch_sdk_token->value,"mgst_AAAAAAA..."));
+ tick_hatch();assert(!strcmp(s_hatch_sdk_token->value,"Set, 48 chars\nabcd4321"));
  assert(!strstr(s_hatch_sdk_token->value,sdk));
  s_sdk_token_bad_us=1;clock_us=1000000;tick_hatch();assert(!strcmp(s_hatch_sdk_token->value,"Not a token"));
- clock_us=6000000;tick_hatch();assert(!s_sdk_token_bad_us&&!strcmp(s_hatch_sdk_token->value,"mgst_AAAAAAA..."));
+ clock_us=6000000;tick_hatch();assert(!s_sdk_token_bad_us&&!strcmp(s_hatch_sdk_token->value,"Set, 48 chars\nabcd4321"));
  strcpy(state.detail,"diagnostic");tick_hatch();assert(!strcmp(s_hatch_status->value,"Connected\ndiagnostic"));
 }
 '''

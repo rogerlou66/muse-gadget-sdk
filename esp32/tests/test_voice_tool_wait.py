@@ -30,6 +30,10 @@ static void on_dictation_end(bool) {}
 static const char *failure;
 static void turn_fail(const char *why) {failed++;failure=why;}
 static void turn_done(bool ok) {finished++;complete=ok;}
+static bool s_incoming_used;
+static int detached, pending;
+static void turn_detach() {detached++;}
+static void pending_arm() {pending++;}
 static void log_marks() {}
 ''' + check + '''
 static void begin() {s_turn={};s_turn.phase=P_WAIT_REPLY;failed=finished=0;complete=false;failure=nullptr;}
@@ -39,23 +43,15 @@ int main() {
     assert(failed==1&&!finished&&!strcmp(failure,"NO REPLY FROM MUSE"));
     begin();s_turn.nmsgs=1;clock_us=TURN_CAP_US+1;check_turn();
     assert(!failed&&finished==1&&!complete);
-    begin();s_turn.agent_busy=s_turn.agent_work_seen=true;
-    clock_us=120*1000000LL;check_turn();assert(!failed&&!finished);
-    clock_us=240*1000000LL;check_turn();assert(!failed&&!finished);
-    clock_us=301*1000000LL;check_turn();assert(failed==1&&!finished);
-    begin();s_turn.image_requested=true;clock_us=240*1000000LL;
-    check_turn();assert(!failed&&!finished);
-    clock_us=301*1000000LL;check_turn();assert(failed==1);
-    assert(muse_chat_image_wait("画一只猫并显示在屏幕上"));
-    assert(muse_chat_image_wait("Please DRAW a cat"));
-    assert(!muse_chat_image_wait("请告诉我现在几点了"));
-    begin();s_turn.agent_work_seen=true;s_turn.last_event_us=119*1000000LL;
-    clock_us=120*1000000LL;check_turn();assert(!failed&&!finished);
-    clock_us=180*1000000LL;check_turn();assert(failed==1);
-    begin();s_turn.agent_busy=s_turn.agent_work_seen=true;s_turn.nmsgs=1;
-    s_turn.msgs[0].done=true;s_turn.msgs[0].tts=TTS_FINISHED;
-    clock_us=120*1000000LL;check_turn();assert(!failed&&!finished);
-    s_turn.agent_busy=false;check_turn();assert(finished==1&&complete);
+    begin();s_turn.agent_busy=true;clock_us=120*1000000LL;
+    check_turn();assert(!failed&&!finished&&!detached);
+    s_incoming_used=true;s_turn.acked=true;check_turn();
+    assert(detached==1&&!failed&&!finished);
+    begin();s_turn.agent_busy=true;clock_us=TURN_CAP_US+1;check_turn();
+    assert(failed==1&&!finished);
+    begin();clock_us=120*1000000LL;s_turn.nmsgs=1;s_turn.msgs[0].done=true;s_turn.msgs[0].tts=TTS_FINISHED;
+    s_turn.last_event_us=clock_us-SETTLE_US;s_turn.detached=true;
+    check_turn();assert(finished==1&&complete&&pending==1);
     begin();s_turn.text=true;s_turn.agent_busy=true;
     clock_us=240*1000000LL;check_turn();assert(!failed&&!finished);
 }

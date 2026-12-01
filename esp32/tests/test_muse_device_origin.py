@@ -30,8 +30,8 @@ static const char *node;
 static std::string received;
 static int requests, chunks, failures;
 static bool fail_prefix;
-static const char *muse_link_node_id() {return node;}
-static void *heap_caps_malloc(size_t n,int) {return fail_prefix ? nullptr : malloc(n);}
+const char *muse_chat_node_id() {return node;}
+static void *psram_alloc(size_t n) {return fail_prefix ? nullptr : malloc(n);}
 static int64_t now_us() {return 1;}
 static int open_stream(int,const char *verb,const char *path,const char *,const char *,const char *body,bool end) {
     assert(!strcmp(verb,"POST")&&!strcmp(path,"/chat/stream"));
@@ -56,8 +56,7 @@ static void verify(const char *original, bool spoken = true) {
 #endif
     assert(!cJSON_GetObjectItem(j,"session_id")&&!cJSON_GetObjectItem(j,"system_prompt"));
     assert(!strcmp(cJSON_GetStringValue(cJSON_GetObjectItem(j,"output_modality")),"text"));
-    if(node)assert(!strcmp(cJSON_GetStringValue(cJSON_GetObjectItem(j,"device_id")),node));
-    else assert(!cJSON_GetObjectItem(j,"device_id"));
+    assert(!strcmp(cJSON_GetStringValue(cJSON_GetObjectItem(j,"node_id")),node ? node : ""));
     if (spoken) assert(!strcmp(cJSON_GetStringValue(cJSON_GetObjectItem(j,"device")),MUSE_CHAT_SPOKEN_DEVICE));
     else assert(!cJSON_GetObjectItem(j,"device"));
     assert(s_turn.body_sent==received.size());cJSON_Delete(j);
@@ -65,9 +64,9 @@ static void verify(const char *original, bool spoken = true) {
 static void *no_memory(size_t) {return nullptr;}
 int main() {
     node="homelink-test";send_chat("画一只猫","text",true);verify("画一只猫");
-    assert(s_turn.image_requested);
+
     node=nullptr;send_chat("今天\"天气\"如何？\n用一句话回答。","text",true);
-    verify("今天\"天气\"如何？\n用一句话回答。");assert(!s_turn.image_requested);
+    verify("今天\"天气\"如何？\n用一句话回答。");
     send_chat("typed text","text",false);verify("typed text",false);
     std::string long_text(8192,'x');long_text+="末尾中文";
     send_chat(long_text.c_str(),"text",true);verify(long_text.c_str());assert(chunks>=3);

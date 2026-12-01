@@ -10,8 +10,15 @@ ROOT = Path(__file__).resolve().parents[1]
 class AudioLifecycle(unittest.TestCase):
     def test_power_failure_and_concurrent_settings(self):
         source = (ROOT / "components/muse/muse_audio.c").read_text()
-        lifecycle = source[source.index("static void lock(void)"):
-                           source.index("static float to_db(")]
+        def function(signature):
+            start = source.index(signature)
+            return source[start:source.index('\n}\n', start) + 3]
+        lifecycle = '\n'.join(function(sig) for sig in (
+            'static void lock(void)', 'static void unlock(void)', 'static void codec_power(',
+            'static bool codecs_reachable(', 'static void apply_volume(', 'int muse_audio_mic_gain(',
+            'static void apply_mic_gain(', 'static esp_err_t open_codecs(', 'esp_err_t muse_audio_init(',
+            'static void open_locked(', 'void muse_audio_power(', 'void muse_audio_set_volume(',
+            'void muse_audio_set_mic_gain('))
         prefix = r'''
 #include <assert.h>
 #include <stdbool.h>
@@ -23,6 +30,16 @@ class AudioLifecycle(unittest.TestCase):
 #define CONFIG_MUSE_BOARD_ATK_DNESP32S3_BOX0 1
 #define MUSE_AUDIO_HW_RATE 48000
 #define MUSE_AUDIO_RATE 16000
+#define LOCK() lock()
+static const char *s_lock_what;
+static int s_mic_gain_override = -1;
+static float s_mic_scale;
+static bool s_short,s_want_open;
+static size_t s_held_buf;
+typedef struct {size_t buf;} budget_t;
+static budget_t dma_budget(void) {return (budget_t){128};}
+static bool dma_fits(void) {return true;}
+static void speech_chain_init(void) {}
 #define CHANNELS 2
 #define HPF_HZ 80.0f
 #define ESP_OK 0
@@ -94,6 +111,7 @@ static struct {
     void (*codec_power)(bool);
     void (*audio_power)(bool);
     void (*set_mic_gain)(esp_codec_dev_handle_t, int);
+    int (*mic_init)(void); int (*mic_power)(bool); void *mic_read; bool i2s_ready_at_init;
 } board = {init, supply, amplifier, NULL}, *muse_board = &board;
 void muse_audio_power(bool);
 void muse_audio_set_volume(int);

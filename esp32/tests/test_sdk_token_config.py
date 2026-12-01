@@ -14,10 +14,10 @@ class SdkTokenConfig(unittest.TestCase):
             p = Path(tmp)
             stubs = {
                 'sdkconfig.h': '#define CONFIG_GADGET_SDK_TOKEN "mgst_' + 'C' * 42 + 'A"\n'
-                               '#define CONFIG_HOMEHUB_BLE_NAME_PREFIX "Test"\n'
+                               '#define CONFIG_HOMEHUB_BLE_PRODUCT_CODE ""\n#define CONFIG_HOMEHUB_BLE_NAME_PREFIX "Test"\n'
                                '#define CONFIG_HOMEHUB_BLE_NAME_SUFFIX ""\n',
                 'esp_mac.h': '#include <stdint.h>\n#include "sdkconfig.h"\n'
-                             '#define ESP_OK 0\n#define ESP_MAC_WIFI_STA 0\nint esp_read_mac(uint8_t *,int);\n',
+                             '#define ESP_OK 0\ntypedef int esp_err_t;\n#define ESP_MAC_BT 1\n#define ESP_MAC_WIFI_STA 0\nint esp_read_mac(uint8_t *,int);\n',
                 'esp_log.h': '#define ESP_LOGI(...) ((void)0)\n#define ESP_LOGW(...) ((void)0)\n'
                              '#define ESP_LOGE(...) ((void)0)\n',
                 'esp_system.h': 'void esp_restart(void);\n',
@@ -30,6 +30,11 @@ class SdkTokenConfig(unittest.TestCase):
                 f = p / name
                 f.parent.mkdir(parents=True, exist_ok=True)
                 f.write_text(text)
+            console = (MAIN/'sdk_token_console.c').read_text()
+            start = console.index('bool sdk_token_console_command(')
+            end = console.index('\n}\n', console.index('static void feed(', start)) + 3
+            limit = next(line for line in console.splitlines() if line.startswith('#define COMMAND_LINE_MAX '))
+            (p/'token_commands.inc').write_text(limit + '\n' + console[start:end])
             code = r'''
 #include <assert.h>
 #include <stdbool.h>
@@ -53,7 +58,26 @@ bool config_set_str(const char *key,const char *value) {
 }
 void esp_restart(void) {restarts++;}
 void vTaskDelay(int ms) {assert(ms==500);delays++;}
-#include "sdk_token_console.c"
+bool config_get_node_id(char *out,size_t cap) {(void)out;(void)cap;return false;}
+bool config_is_provisioned(void) {return false;}
+#include "sdkconfig.h"
+#define ESP_LOGE(...) ((void)0)
+#define COMMAND "sdk_token="
+
+#define TOKEN_FP_TEXT_LEN 48
+#define MUSE_RESTART_SETUP 1
+#define ESP_LOGW(...) ((void)0)
+#define ESP_LOGI(...) ((void)0)
+#define pdMS_TO_TICKS(n) (n)
+static bool proxy_command(const char *line) {(void)line;return false;}
+static bool muse_bootguard_console_word(const char *s,char *out,size_t n){return false;}
+static void muse_restart_hang_word(const char *s,char *out,size_t n){out[0]=0;}
+static void muse_restart_soon(int why){assert(why==MUSE_RESTART_SETUP);restarts++;}
+static bool muse_local_press_console(const char *s){return false;}
+static void network_proxy_wipe(void *p,size_t n){memset(p,0,n);}
+static struct {const char *version;} desc={"1"};
+#define esp_app_get_description() (&desc)
+#include "token_commands.inc"
 int main(int argc,char **argv) {
  assert(argc==2&&strlen(valid)==48&&strlen(other)==48);
  assert(identity_sdk_token_valid(valid)&&identity_sdk_token_valid(other));
@@ -81,7 +105,7 @@ int main(int argc,char **argv) {
  assert(sdk_token_console_command(cmd)&&restarts==1&&delays==1);
  /* Non-Muse byte collector must discard an entire overlong line and recover. */
  line_reader_t r={0};feed(&r,'>');
- for(int i=0;i<200;i++)feed(&r,'A');feed(&r,'\n');assert(restarts==1);
+ for(int i=0;i<COMMAND_LINE_MAX+1;i++)feed(&r,'A');feed(&r,'\n');assert(restarts==1);
  feed(&r,'>');for(const char *s=cmd;*s;s++)feed(&r,*s);feed(&r,'\r');feed(&r,'\n');
  assert(restarts==2&&delays==2);
 }

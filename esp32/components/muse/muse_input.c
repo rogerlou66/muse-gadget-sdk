@@ -470,6 +470,9 @@ static void set_asleep(bool asleep, const char *why)
     }
     if (asleep != muse_state_asleep()) {
         ESP_LOGI(TAG, "%s (%s)", asleep ? "sleeping" : "waking", why);
+#if CONFIG_MUSE_BOARD_ATK_DNESP32S3_BOX0
+        if (asleep) muse_music_interrupt();
+#endif
         muse_state_set_asleep(asleep);
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
         if (asleep) {

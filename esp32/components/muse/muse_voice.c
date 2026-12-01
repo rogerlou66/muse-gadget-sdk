@@ -2571,6 +2571,22 @@ static void note_toggled(bool on)
 #endif
 }
 
+#if CONFIG_MUSE_BOARD_ATK_DNESP32S3_BOX0
+/* The menu must work even while the Wi-Fi call service is offline. Only a
+ * physical DOWN from the same input epoch completes a double tap. */
+static bool box0_open_menu_on_double_tap(void)
+{
+    muse_input_event_t second;
+    if (xQueuePeek(s_queue, &second, pdMS_TO_TICKS(350)) != pdTRUE ||
+        second.type != MUSE_PTT_DOWN || second.epoch != s_press_input_epoch ||
+        ev_synthetic(&second)) return false;
+    if (xQueueReceive(s_queue, &second, 0) != pdTRUE) return false;
+    muse_input_clear_call_pending(second.mark);
+    muse_menu_key(MUSE_MENU_DOWN);
+    return true;
+}
+#endif
+
 static void voice_task(void *arg)
 {
     bool pending_down = false;
@@ -2827,6 +2843,9 @@ static void voice_task(void *arg)
 #endif
             if (!hold_gate(buzz)) {
                 muse_input_clear_call_pending(s_press_mark);
+#if CONFIG_MUSE_BOARD_ATK_DNESP32S3_BOX0
+                if (box0_open_menu_on_double_tap()) continue;
+#endif
                 if (muse_input_take_touch_tap()) {
                     /* A tap on the home's hold region (Screen or Both): the
                      * happy bounce, no hint. */
@@ -2837,19 +2856,7 @@ static void voice_task(void *arg)
                  * for a press still of this input epoch (#311), over Wi-Fi. */
                 } else if ((wifi_route || box0_wifi_tap) && s_press_input_epoch == muse_input_call_epoch() &&
                            muse_voice_call_ready()) {
-#if CONFIG_MUSE_BOARD_ATK_DNESP32S3_BOX0
-                    /* The first release was a tap. Give a second physical press
-                     * its menu gesture before committing to a Wi-Fi call. */
-                    muse_input_event_t second;
-                    if (xQueuePeek(s_queue, &second, pdMS_TO_TICKS(350)) == pdTRUE &&
-                        second.type == MUSE_PTT_DOWN && second.epoch == s_press_input_epoch &&
-                        !ev_synthetic(&second)) {
-                        xQueueReceive(s_queue, &second, 0);
-                        muse_input_clear_call_pending(second.mark);
-                        muse_menu_key(MUSE_MENU_DOWN);
-                        continue;
-                    }
-#endif
+
                     muse_wifi_power(MUSE_WIFI_FULL);
                     claim_audio(true);
                     run_call(false, 0);
