@@ -715,6 +715,13 @@ static int16_t *load(const char *path, size_t *n) {
 
 #ifdef COUNT_ALLOCS
 int g_counting, g_allocs;
+void *counting_probe(size_t n);
+#ifdef __APPLE__
+#define __real_malloc malloc
+#define __real_calloc calloc
+#define __real_realloc realloc
+#define __real_aligned_alloc aligned_alloc
+#endif
 void *__real_malloc(size_t n);
 void *__real_calloc(size_t a, size_t b);
 void *__real_realloc(void *p, size_t n);
@@ -790,6 +797,10 @@ int main(int argc, char **argv) {
 #ifdef COUNT_ALLOCS
     else if (!strcmp(mode, "allocs")) {
         g_counting = 1;
+        void *probe = counting_probe(1);
+        if (!probe || g_allocs != 1) return 4;   /* verify the allocation interception itself */
+        free(probe);
+        g_allocs = 0;
         feed_all(r, pcm, n, 320, &wakes);
         ww_runner_reset(r);
         ww_runner_set_suppressed(r, true);
@@ -864,6 +875,14 @@ class WakeWordRunner(unittest.TestCase):
         harness = tmp / 'runner.c'
         harness.write_text(RUNNER_HARNESS)
 
+        allocators = ('malloc', 'calloc', 'realloc', 'aligned_alloc')
+        # Darwin ld has no GNU --wrap. Route calls in every runner object
+        # to the same counters at compilation, leaving the harness itself
+        # linked to libc so its wrappers can call the real allocators.
+        routing = tmp / 'count_alloc.h'
+        routing.write_text('#include <stdlib.h>\n' + ''.join(
+            f'extern __typeof__({name}) {name} __asm__("___wrap_{name}");\n'
+            for name in allocators))
         def build(variant, extra, link_extra, harness_defs):
             out = tmp / variant
             out.mkdir()
@@ -871,14 +890,22 @@ class WakeWordRunner(unittest.TestCase):
             def one(job):
                 tool, flags, src = job
                 obj = out / (hashlib.sha256(str(src).encode()).hexdigest()[:12] + '.o')
-                ran = subprocess.run([*tool, *extra, *flags, '-c', str(src), '-o', str(obj)],
+                route = (sys.platform == 'darwin' and variant == 'plain'
+                         and src not in (asm, harness))
+                alloc_flags = ['-include', str(routing), '-fno-builtin'] if route else []
+                ran = subprocess.run([*tool, *extra, *flags, *alloc_flags, '-c', str(src), '-o', str(obj)],
                                      capture_output=True, text=True)
                 if ran.returncode:
                     raise AssertionError(f'{src}: {ran.stderr}')
                 return str(obj)
 
+            variant_jobs = list(jobs)
+            if harness_defs:
+                probe = tmp / 'counting_probe.c'
+                probe.write_text('#include <stdlib.h>\nvoid *counting_probe(size_t n) { return malloc(n); }\n')
+                variant_jobs.append((cc, [], probe))
             with concurrent.futures.ThreadPoolExecutor(os.cpu_count() or 2) as pool:
-                objs = list(pool.map(one, jobs + [(cc, ['-std=gnu11', *strict, *harness_defs,
+                objs = list(pool.map(one, variant_jobs + [(cc, ['-std=gnu11', *strict, *harness_defs,
                                                          '-I', str(WW / 'include')], harness)]))
             binary = out / 'runner'
             ran = subprocess.run([*cxx, *extra, *objs, *link_extra, '-lm', '-o', str(binary)],
@@ -888,8 +915,8 @@ class WakeWordRunner(unittest.TestCase):
             return binary
 
         cls.binary = build('asan', SANITIZE, [], [])
-        cls.counting = build('plain', ['-O1'], ['-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,'
-                                                '--wrap=aligned_alloc'], ['-DCOUNT_ALLOCS'])
+        wrap = [] if sys.platform == 'darwin' else [f'-Wl,--wrap={name}' for name in allocators]
+        cls.counting = build('plain', ['-O1'], wrap, ['-DCOUNT_ALLOCS'])
         cls.speech = tmp / 'speech.raw'
         cls.speech.write_bytes(synthetic_speech())
 

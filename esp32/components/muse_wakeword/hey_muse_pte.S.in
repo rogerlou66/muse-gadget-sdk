@@ -27,7 +27,15 @@
  * caller-supplied model is ever misaligned. Same section and symbol
  * names as the IDF-generated embed.
  */
+#if defined(__APPLE__)
+    .section __TEXT,__const
+#define hey_muse_pte _hey_muse_pte
+#define hey_muse_pte_length _hey_muse_pte_length
+#define _binary_hey_muse_pte_start __binary_hey_muse_pte_start
+#define _binary_hey_muse_pte_end __binary_hey_muse_pte_end
+#else
     .section .rodata.embedded, "a"
+#endif
     .balign 16
     .global hey_muse_pte
     .global _binary_hey_muse_pte_start

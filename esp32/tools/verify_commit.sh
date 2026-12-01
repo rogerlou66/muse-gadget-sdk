@@ -59,6 +59,10 @@ cmake -S simulator -B simulator/build -G Ninja -DCMAKE_BUILD_TYPE=Debug > "$SIML
   || { tail -5 "$SIMLOG"; fail "simulator build failed"; }
 CJ=$(ls -d "$HOME"/Library/Caches/Espressif/ComponentManager/*/espressif__cjson* "$HOME"/.cache/Espressif/ComponentManager/*/espressif__cjson* 2>/dev/null | head -1)
 [ -n "$CJ" ] || fail "no cJSON in the component manager's cache (run one idf.py build)"
+# The native keypad test compiles against the same LVGL as the simulator.
+LVGL_SRC=${MUSE_VERIFY_LVGL_SOURCE:-simulator/build/_deps/lvgl-src}
+[ -f "$LVGL_SRC/CMakeLists.txt" ] || fail "set MUSE_VERIFY_LVGL_SOURCE to the pinned LVGL source"
+mkdir -p managed_components && ln -s "$(cd "$LVGL_SRC" && pwd)" managed_components/lvgl__lvgl || exit 1
 mkdir -p managed_components && ln -sfn "$CJ" managed_components/espressif__cjson
 (
   . "$IDF_EXPORT" > /dev/null 2>&1 || { echo "verify_commit: $IDF_EXPORT failed" > "$LOG"; exit 1; }
