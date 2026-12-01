@@ -385,6 +385,7 @@ static struct {
 #define CHANNELS 2
 #define HPF_HZ 80.0f
 #define MUSE_AUDIO_RATE 16000
+#define MUSE_AUDIO_HW_RATE MUSE_AUDIO_RATE
 static float s_hpf_a;
 static float s_mic_scale;
 static esp_codec_dev_handle_t s_spk;
