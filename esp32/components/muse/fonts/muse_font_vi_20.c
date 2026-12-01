@@ -2569,3 +2569,4 @@ lv_font_t muse_font_vi_20 = {
 
 
 #endif /*#if MUSE_FONT_VI_20*/
+

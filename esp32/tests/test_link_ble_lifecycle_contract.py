@@ -84,6 +84,46 @@ class LinkBleLifecycleContractTest(unittest.TestCase):
         self.assertIn("LED_STATE_BLE_ADVERTISING", enter_adv)
         self.assertNotIn("setup_window_timeout_task", source)
 
+    def test_lazy_ble_boards_skip_the_paired_boot_start(self) -> None:
+        source = APP_C.read_text()
+        body = _function_body(source, "void app_run(")
+        companion = _function_body(source, "void app_ble_companion_set(bool advertise) {")
+
+        # Boards that can't spare internal RAM at boot leave BLE down once
+        # paired: the 1.75 and 1.75C's idle stack leaves no 8 KB block for
+        # muse_vm (issue 351). The settings switch still brings it up on demand.
+        guard = next(
+            line for line in body.replace("\\\n", " ").splitlines()
+            if line.startswith("#if CONFIG_MUSE_ENABLED && CONFIG_SPIRAM")
+        )
+        # Whole terms: the 1.75's option is a prefix of the 1.75C's.
+        terms = guard.split()
+        self.assertIn("!CONFIG_MUSE_BOARD_CROWPANEL_ADVANCE_43", terms)
+        self.assertIn("!CONFIG_MUSE_BOARD_WAVESHARE_S3_175", terms)
+        self.assertIn("!CONFIG_MUSE_BOARD_WAVESHARE_S3_175C", terms)
+        self.assertIn("if (advertise) start_ble_setup_server_if_needed();", companion)
+
+    def test_forgetting_phones_works_before_ble_starts(self) -> None:
+        # On the lazy-BLE boards the stack may still be down when Settings'
+        # "Forget paired phones" runs. ble_store_clear() can't reach the bonds
+        # then, and NimBLE would load them again on start: clear its NVS store.
+        source = (ROOT / "components" / "muse" / "muse_ble.c").read_text()
+        forget = _function_body(source, "void muse_ble_forget_all(void)")
+        started, stopped = forget.split("return;", 1)
+        self.assertIn("if (muse_link_ble_started())", started)
+        self.assertIn("ble_store_clear();", started)
+        self.assertIn('#define NIMBLE_BOND_NS "nimble_bond"', source)
+        self.assertIn("nvs_open(NIMBLE_BOND_NS, NVS_READWRITE, &h)", stopped)
+        self.assertIn("nvs_erase_all(h)", stopped)
+        self.assertIn("nvs_commit(h)", stopped)
+        # A start racing the erase may already hold the bonds in RAM: the
+        # first connection clears them before the link can encrypt.
+        self.assertLess(stopped.index("s_forget_pending = true;"), stopped.index("nvs_open("))
+        gap = _function_body(source, "int muse_ble_gap_event(struct ble_gap_event *ev)")
+        connect = gap[gap.index("case BLE_GAP_EVENT_CONNECT:"):gap.index("case BLE_GAP_EVENT_DISCONNECT:")]
+        self.assertIn("if (s_forget_pending) {", connect)
+        self.assertLess(connect.index("s_forget_pending = false;"), connect.index("ble_store_clear();"))
+
     def test_successful_setup_marks_complete_and_stops_ble(self) -> None:
         source = APP_C.read_text()
         dispatch = _function_body(BLE_SERVER_C.read_text(), "static void dispatch_command_ex(")
@@ -92,10 +132,30 @@ class LinkBleLifecycleContractTest(unittest.TestCase):
         self.assertIn('decrypted && strcmp(act, "provision_v2") == 0', dispatch)
         self.assertIn('complete_setup_and_stop_ble("provision", session_generation)', source)
         complete = _function_body(source, "static bool complete_setup_and_stop_ble(")
-        self.assertIn("config_mark_setup_complete()", complete)
-        self.assertIn("ble_server_full_shutdown()", complete)
-        advertise = _function_body(BLE_SERVER_C.read_text(), "static void start_advertising(void) {")
-        self.assertIn("if (config_setup_complete()) return;", advertise)
+        self.assertIn("link_pairing_commit_provisioning(session_generation, commit_setup)", complete)
+        self.assertIn("stop_setup_ble(reason)", complete)
+        commit = _function_body(source, "static bool commit_setup(void) {")
+        # The setup marker is the last write; on a gadget setting a set-up
+        # gadget up again, closing its re-provisioning journal after it is.
+        # Only once all of it succeeded, the passcode lock goes with the old
+        # pairing.
+        self.assertTrue(commit.rstrip().endswith(
+            "if (!config_mark_setup_complete()) return false;\n"
+            "    passcode_forget(\"Link setup\");\n    return true;\n#endif"))
+        gadget = commit[:commit.rindex("#else")]
+        # The owner cleanup is marked inside the journal before its commit point, so a cut after the commit
+        # finishes it at the next boot (OWNER_WIPE_KEY).
+        commit_point = "if (resetup && !config_reprovision_commit()) return false;"
+        self.assertLess(gadget.index("if (!config_mark_setup_complete()) return false;"), gadget.index(commit_point))
+        self.assertLess(gadget.index('if (resetup && !config_set_str(OWNER_WIPE_KEY, "1")) return false;'),
+                        gadget.index(commit_point))
+        self.assertLess(gadget.index(commit_point), gadget.index('passcode_forget("Link setup");'))
+        self.assertIn("ble_server_full_shutdown()", _function_body(source, "static void stop_setup_ble("))
+        ble = BLE_SERVER_C.read_text()
+        self.assertIn("if (!advertising_wanted(&link, &other)) return;",
+                      _function_body(ble, "static void start_advertising(void) {"))
+        self.assertIn("if (config_setup_complete()) return false;",
+                      _function_body(ble, "static bool advertising_wanted("))
 
     def test_token_401_unpairs_keeping_wifi_and_403_erases_nothing(self) -> None:
         source = APP_C.read_text()
@@ -119,7 +179,8 @@ class LinkBleLifecycleContractTest(unittest.TestCase):
         source = APP_C.read_text()
         body = _function_body(source, "static void on_button_long_press(")
         reset = _function_body(source, "static bool reset_setup_with_gate_held(")
-        restart = _function_body(source, "static bool reset_setup_from_control(")
+        control = _function_body(source, "static bool reset_setup_from_control(")
+        restart = _function_body(source, "static bool reset_setup_checked(")
 
         wipe = _function_body(source, "static bool setup_wipe_to_clean(")
         disconnect = _function_body(source, "static void setup_disconnect_to_clean(")
@@ -137,6 +198,7 @@ class LinkBleLifecycleContractTest(unittest.TestCase):
         self.assertIn("setup_disconnect_to_clean()", wipe)
         self.assertIn("disconnect_vm_transports()", disconnect)
         self.assertIn("wifi_mgr_disconnect()", disconnect)
+        self.assertIn("reset_setup_checked(source, scope, NULL, NULL, true)", control)
         self.assertIn("operation_gate_take(portMAX_DELAY", restart)
         self.assertIn("restart_after_setup_reset()", restart)
         self.assertNotIn("on_unpair()", body)
@@ -414,12 +476,27 @@ int main(void) {
 
     def test_ble_shutdown_stops_nimble_and_blocks_advertising_restart(self) -> None:
         source = BLE_SERVER_C.read_text()
-        shutdown = _function_body(source, "void ble_server_full_shutdown(")
+        full_shutdown = _function_body(source, "void ble_server_full_shutdown(")
+        self.assertIn("shutdown_stack(true)", full_shutdown)
+        # ble_server_power_off() stops the same way but keeps the controller's
+        # memory so BLE can come back.
+        self.assertIn("shutdown_stack(false)", _function_body(source, "bool ble_server_power_off("))
+        shutdown = _function_body(source, "static void shutdown_stack(bool release_memory) {")
         start_adv = _function_body(source, "static void start_advertising(void) {")
         gap = _function_body(source, "static int gap_event_cb(")
         begin_adv = _function_body(source, "void ble_server_begin_advertising(")
         stop_adv = _function_body(source, "void ble_server_stop_advertising(")
 
+        # Companion events are hidden while shutting down, so the companion
+        # (ble_basic) is told the phone's link is gone once the stack stops;
+        # otherwise it keeps notifying a dead handle after ble.power off.
+        self.assertIn("ev.type = BLE_GAP_EVENT_DISCONNECT", shutdown)
+        self.assertIn("s_companions[i].on_gap_event(&ev)", shutdown)
+        self.assertLess(shutdown.index("nimble_port_deinit()"),
+                        shutdown.index("s_companions[i].on_gap_event(&ev)"))
+        basic = (BLE_SERVER_C.parent / "ble_basic.c").read_text()
+        self.assertIn("if (!ble_hs_synced()) return;",
+                      _function_body(basic, "void ble_basic_notify_status("))
         self.assertIn("s_shutting_down = true", shutdown)
         self.assertIn("s_advertising_enabled = false", shutdown)
         self.assertIn("ble_gap_adv_stop()", shutdown)
@@ -427,7 +504,9 @@ int main(void) {
         self.assertIn("nimble_port_stop()", shutdown)
         self.assertIn("nimble_port_deinit()", shutdown)
         self.assertIn("if (s_shutting_down) return", start_adv)
-        self.assertIn("if (!s_advertising_enabled) return", start_adv)
+        self.assertIn("if (!advertising_wanted(&link, &other)) return", start_adv)
+        self.assertIn("if (!s_advertising_enabled) return false",
+                      _function_body(source, "static bool advertising_wanted("))
         self.assertIn("if (!s_shutting_down && s_advertising_enabled) start_advertising()", gap)
         self.assertIn("s_advertising_enabled = true", begin_adv)
         self.assertIn("s_advertising_enabled = false", stop_adv)

@@ -1451,3 +1451,4 @@ lv_font_t muse_font_vi_12 = {
 
 
 #endif /*#if MUSE_FONT_VI_12*/
+

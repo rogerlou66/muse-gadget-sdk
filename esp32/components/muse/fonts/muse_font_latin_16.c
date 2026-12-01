@@ -1970,3 +1970,4 @@ lv_font_t muse_font_latin_16 = {
 
 
 #endif /*#if MUSE_FONT_LATIN_16*/
+
