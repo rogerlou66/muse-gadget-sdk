@@ -173,6 +173,15 @@ class StuckWatch(unittest.TestCase):
                 with unittest.mock.patch.object(stuck_watch, "run_quiet", return_value=out):
                     self.assertEqual(stuck_watch.group_alive(42), alive, out)
 
+    def test_empty_ps_snapshot_before_zombie_does_not_reap_the_leader(self):
+        child = unittest.mock.Mock(pid=42, returncode=None)
+        with unittest.mock.patch.dict(stuck_watch.os.__dict__), unittest.mock.patch.object(
+                stuck_watch, "run_quiet", side_effect=["", "Zs"]) as snapshots:
+            stuck_watch.os.__dict__.pop("waitid", None)
+            self.assertTrue(stuck_watch.leader_exited(child))
+            self.assertEqual(snapshots.call_count, 2)
+            child.poll.assert_not_called()
+
     def test_waiting_without_waitid_or_kqueue_still_sees_the_exit_unreaped(self) -> None:
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.5)"], start_new_session=True)
         broken = unittest.mock.Mock()

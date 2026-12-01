@@ -387,6 +387,7 @@ class Builds:
         self.cc = os.environ.get("CC", "cc")
         self.cache: dict[tuple[str, ...], Path] = {}
         self.san = ["-fsanitize=address,undefined", "-fno-sanitize=shift-base", "-fno-sanitize-recover=undefined"]
+        self.san_env = dict(os.environ, ASAN_OPTIONS="detect_leaks=1")
         self.no_san = ""   # why the builds aren't sanitized ("": they are)
         exe = os.path.join(self.tmp, "probe")
         probe = subprocess.run([self.cc, *self.san, "-x", "c", "-", "-o", exe],
@@ -396,7 +397,13 @@ class Builds:
         else:
             try:
                 ran = subprocess.run([exe], capture_output=True, text=True, timeout=60,
-                                     env=dict(os.environ, ASAN_OPTIONS="detect_leaks=1"))   # as run() below
+                                     env=self.san_env)
+                if ran.returncode and "detect_leaks is not supported on this platform" in ran.stderr:
+                    # Apple Clang provides ASan and UBSan without LeakSanitizer.
+                    # Keep both sanitizers on for every decode on this runtime.
+                    self.san_env["ASAN_OPTIONS"] = "detect_leaks=0"
+                    ran = subprocess.run([exe], capture_output=True, text=True, timeout=60,
+                                         env=self.san_env)
                 if ran.returncode:
                     self.no_san = f"ASan/UBSan runtime fails here (exit {ran.returncode}): {ran.stderr.strip()[-300:]}"
             except (OSError, subprocess.TimeoutExpired) as e:
@@ -421,7 +428,7 @@ class Builds:
     def run(self, exe: Path, *args: str, files: list[Path] | None = None) -> dict[str, dict]:
         def one(s: Path) -> dict:
             r = subprocess.run([str(exe), *args, str(s)], capture_output=True, text=True, timeout=600,
-                               env=dict(os.environ, ASAN_OPTIONS="detect_leaks=1"))
+                               env=self.san_env)
             if r.returncode or not r.stdout.strip():
                 raise AssertionError(f"{exe.name} {' '.join(args)} {s.name}: exit {r.returncode}\n{r.stderr[-3000:]}")
             return json.loads(r.stdout.strip().splitlines()[-1])

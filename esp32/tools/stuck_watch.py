@@ -213,9 +213,15 @@ def leader_exited(p):
             p.stuck_watch_lost = True
             return True
     # No waitid (Apple's Python 3.9): ps says whether it's a zombie.
-    out = run_quiet(["ps", "-o", "stat=", "-p", str(p.pid)]).split()
-    if out and re.fullmatch(r"[A-Z][A-Za-z<+]*", out[0]):
-        return out[0].startswith("Z")
+    # A child transitioning to zombie can be missing from a ps snapshot.
+    # Recheck before using poll(): once it reaps the child we lose the
+    # ownership proof for signalling the rest of this process group.
+    for attempt in range(2):
+        if attempt:
+            time.sleep(0.05)
+        out = run_quiet(["ps", "-o", "stat=", "-p", str(p.pid)]).split()
+        if out and re.fullmatch(r"[A-Z][A-Za-z<+]*", out[0]):
+            return out[0].startswith("Z")
     return p.poll() is not None   # no usable ps: reap to see (its group id then isn't signalled again)
 
 
