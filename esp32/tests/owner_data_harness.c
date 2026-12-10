@@ -360,11 +360,11 @@ bool muse_apps_forget_all(bool *no_room) {
 static atomic_uint s_setup_gen;
 static unsigned s_face_forgets;
 static inline bool mg_face_forget(const char *why) { (void)why; s_face_forgets++; return true; }
-static inline bool config_erase_key(const char *key) { (void)key; return true; }
-static inline void muse_passcode_forget(const char *why) { (void)why; }   /* the live lock (Muse UI builds) */
+bool config_erase_key(const char *key) { (void)key; return true; }
+void muse_passcode_forget(const char *why) { (void)why; }   /* the live lock (Muse UI builds) */
 static bool s_set_up;                  /* the gadget is set up (a setup's commit): its new phone keeps its bond */
 static bool s_set_up_unreadable;       /* the setup marker can't be read: counted as set up */
-static inline bool config_setup_complete(void) { return s_set_up; }
+bool config_setup_complete(void) { return s_set_up; }
 static inline bool config_setup_complete_or_unreadable(void) { return s_set_up || s_set_up_unreadable; }
 #include "app_passcode_forget.inc"
 void muse_wakeword_set_enabled(bool on) { s_listening = on; }

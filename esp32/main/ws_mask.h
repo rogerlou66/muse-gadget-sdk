@@ -33,6 +33,7 @@ static inline void ws_mask_inplace(uint8_t *payload, size_t len, const uint8_t k
     for (; i < len && ((uintptr_t)(payload + i) & 3); i++) {
         payload[i] ^= key[i & 3];
     }
+    if (i == len) return;
     uint32_t word_mask;
     uint8_t wm[4];
     for (int k = 0; k < 4; k++) wm[k] = key[(i + (size_t)k) & 3];
