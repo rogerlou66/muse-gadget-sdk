@@ -16,6 +16,7 @@
 
 #include "wifi_known.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 

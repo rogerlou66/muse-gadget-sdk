@@ -369,7 +369,7 @@ typedef struct { int subtype; size_t erase_size; } esp_partition_t;
 #define ESP_PARTITION_TYPE_DATA 0x01
 #define ESP_PARTITION_SUBTYPE_DATA_OTA 0x00
 #define ESP_ERR_NOT_FOUND 0x105
-static const char *esp_err_to_name(esp_err_t e) { (void)e; return "error"; }
+const char *esp_err_to_name(esp_err_t e) { (void)e; return "error"; }
 static esp_partition_t g_running = { ESP_PARTITION_SUBTYPE_APP_OTA_MIN, 4096 };   /* ota_0 */
 static const esp_partition_t g_otadata = { ESP_PARTITION_SUBTYPE_DATA_OTA, 4096 };
 static esp_ota_select_entry_t g_otadata_copy[2];

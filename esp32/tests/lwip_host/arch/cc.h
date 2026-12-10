@@ -23,6 +23,11 @@
 #include <stdlib.h>
 #include <stdint.h>
 
+#ifdef __APPLE__
+#include <arpa/inet.h>
+#define LWIP_DONT_PROVIDE_BYTEORDER_FUNCTIONS
+#endif
+
 #define LWIP_PLATFORM_DIAG(x)                                                                      \
     do {                                                                                           \
         printf x;                                                                                  \
