@@ -113,6 +113,9 @@
 #endif
 #if CONFIG_MUSE_ENABLED
 #include "muse_glue.h"
+#if CONFIG_MUSE_BOARD_ATK_DNESP32S3_BOX0
+#include "muse_music.h"
+#endif
 #include "muse_input.h"
 #include "muse_wakeword_glue.h"
 #include "muse_settings.h"
@@ -2997,6 +3000,24 @@ static cJSON *on_ws_command(
 #if CONFIG_MUSE_BOARD_ATK_DNESP32S3_BOX0
     if (strcmp(command, "voice.configure") == 0) {
         return muse_glue_voice_configure(params);
+    }
+    if (strcmp(command, "music.play") == 0) {
+        if (!muse_music_request(MUSE_MUSIC_PLAY, 0))
+            return command_error("busy", "Music player cannot accept the request yet");
+        cJSON *result = cJSON_CreateObject();
+        cJSON_AddBoolToObject(result, "queued", true);
+        return result;
+    }
+    if (strcmp(command, "music.status") == 0) {
+        muse_music_status_t music;
+        muse_music_status(&music);
+        cJSON *result = cJSON_CreateObject();
+        cJSON_AddBoolToObject(result, "playing", music.playing);
+        cJSON_AddBoolToObject(result, "paused", music.paused);
+        cJSON_AddBoolToObject(result, "mounted", music.mounted);
+        cJSON_AddNumberToObject(result, "songs", music.count);
+        cJSON_AddStringToObject(result, "error", music.error);
+        return result;
     }
 #elif CONFIG_HOMEHUB_VOICE
     if (strcmp(command, "voice.configure") == 0) {

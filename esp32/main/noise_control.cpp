@@ -2055,6 +2055,16 @@ static char *build_register_json(void) {
     muse_apps_advertise(commands);   // app.run and app.stop
 #endif
 
+#if CONFIG_MUSE_BOARD_ATK_DNESP32S3_BOX0
+    add_command(commands, "music.play",
+                "Play a song from this BOX0 gadget's TF card over its speaker. "
+                "Scans the MUSIC folder if needed and queues the first MP3. "
+                "Use music.status to check whether playback started.",
+                nullptr, nullptr);
+    add_command(commands, "music.status",
+                "Report local TF card MP3 playback state and the last player error.",
+                nullptr, nullptr);
+#endif
 #if CONFIG_HOMEHUB_VOICE || CONFIG_MUSE_BOARD_ATK_DNESP32S3_BOX0
     cJSON *volume_optional = cJSON_CreateObject();
     cJSON *volume_param = cJSON_CreateObject();

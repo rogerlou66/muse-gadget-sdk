@@ -67,7 +67,9 @@ int main(void) {
  assert(!muse_music_request((muse_music_action_t)-1,0)&&!muse_music_request(MUSE_MUSIC_PLAY,64));
  command(MUSE_MUSIC_SCAN,0);assert(!s->status.mounted&&!mounts&&strstr(s->status.error,"NOT CONFIGURED"));
  board.storage_mount=mount;fail_mount=true;command(MUSE_MUSIC_SCAN,0);assert(!s->status.mounted&&mounts==1);
- fail_mount=false;command(MUSE_MUSIC_SCAN,0);assert(s->status.mounted&&s->status.count==2&&!strcmp(s->names[0],"a.mp3"));
+ command(MUSE_MUSIC_PLAY,0);assert(!s_file&&strstr(s->status.error,"MOUNT FAILED"));
+ fail_mount=false;command(MUSE_MUSIC_PLAY,0);
+ assert(s_file&&s->status.playing&&s->status.mounted&&s->status.count==2&&!strcmp(s->names[0],"a.mp3"));
  char name[128];muse_music_name(1,name,sizeof(name));assert(!strcmp(name,"b.MP3"));
  call_active=true;command(MUSE_MUSIC_PLAY,0);assert(hangups==1);call_active=false;
  assert(s_file&&s->status.playing&&muse_music_take_reset());

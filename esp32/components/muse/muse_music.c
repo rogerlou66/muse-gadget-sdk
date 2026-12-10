@@ -142,8 +142,11 @@ static bool mp3_name(const char *name)
 }
 static void scan(void)
 {
-    muse_music_stop_owned();
+    muse_music_file_close(s_file);
+    s_file = NULL;
     portENTER_CRITICAL(&s_lock);
+    if (s->status.playing || s->status.paused) s->reset = true;
+    s->status.playing = s->status.paused = false;
     s->status.count = 0; s->status.name[0] = 0;
     portEXIT_CRITICAL(&s_lock);
     {
@@ -220,7 +223,10 @@ size_t muse_music_poll(const int16_t **pcm)
     if (xQueueReceive(s_commands, &command, 0) == pdTRUE) {
         switch (command.action) {
         case MUSE_MUSIC_SCAN: scan(); break;
-        case MUSE_MUSIC_PLAY: play(command.track); break;
+        case MUSE_MUSIC_PLAY:
+            if (!s->status.count) scan();
+            if (s->status.count) play(command.track);
+            break;
         case MUSE_MUSIC_STOP: muse_music_stop_owned(); break;
         case MUSE_MUSIC_TOGGLE:
             if (s_file) {
