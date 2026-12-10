@@ -19,9 +19,13 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 WATCH = Path(__file__).resolve().parents[1] / "tools" / "stuck_watch.py"
+
+sys.path.insert(0, str(WATCH.parent))
+import stuck_watch
 
 PASSING = "import unittest\nclass T(unittest.TestCase):\n    def test(self): pass\n"
 

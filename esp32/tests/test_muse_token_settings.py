@@ -31,7 +31,7 @@ class MuseTokenSettings(unittest.TestCase):
 #define T(s) (s)
 #define muse_theme_set_style_text_color lv_obj_set_style_text_color
 #define MUSE_LINK_FP_HEX 9
-static int64_t s_host_bad_us;
+static int64_t s_host_bad_us, s_token_bad_us;
 #define COLOR_OK 1
 #define COLOR_WARN 2
 #define COLOR_DIM 3
