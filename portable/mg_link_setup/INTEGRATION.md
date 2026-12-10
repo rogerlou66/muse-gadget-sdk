@@ -80,7 +80,7 @@ no CSR or other privileged instructions, no floating point.
 
 | Hook | Contract |
 |---|---|
-| `bd_addr` | the identity address, most significant byte first. `node_id` (`homelink-` + the last 3 bytes, lowercase hex), `mac` (`aa:bb:..`) and `device_id` (`hatch-link:<mac>`) derive from it unless given as strings (each at most `MGLS_ID_MAX` = 32 bytes). The node id is also the proof key's HKDF info, so it must never change. |
+| `bd_addr` | the identity address, most significant byte first. `node_id` (`gadget-` + the last 3 bytes, lowercase hex), `mac` (`aa:bb:..`) and `device_id` (`hatch-link:<mac>`) derive from it unless given as strings (each at most `MGLS_ID_MAX` = 32 bytes). The node id is also the proof key's HKDF info, so it must never change under a stored set. Earlier versions derived `homelink-`, and the library stores no id: a firmware update from one, on a board that derives its id, must erase the set it stored (`mglss_erase()`, or your own store's) at its first boot, and the gadget is set up again. |
 | `firmware_version` | `device_info.version` and the transcript's `firmware_version` |
 | `mgcommands` | 1: `device_info.mgcommands: 1` (the gadget serves `MG_SERVICE_UUID`). `wifi` is always `"none"` |
 | `borrow(ctx, need)` / `release(ctx, ws)` | lend `need` (= `sizeof(mgls_workspace_t)`) bytes, 4-byte aligned, or NULL (the write is dropped; the phone times out). Called at the first setup write; the region comes back through `release()` already wiped (keys, tokens) once the session ends or the client disconnects (section 6) |
@@ -140,7 +140,7 @@ Advertising (contract 2):
   takes 24 of the scan response's 31 bytes, leaving 7 (room for a 16-bit
   UUID list such as Battery, 4 bytes); the longest model that fits a legacy
   scan response is 11 chars (a 29-char name). The node id stays
-  `homelink-` + the same three bytes in lowercase.
+  `gadget-` + the same three bytes in lowercase.
 
 ## 5. The press and the UI (R3)
 
@@ -344,7 +344,7 @@ prefix at most (`protocols/README.md`).
 | | Requirement | The core | The integration |
 |---|---|---|---|
 | R1 | advertising and classification | `mgls_adv_build()` / `mgls_adv_flags()` (bit 1 gadget, bit 0 set up); `device_info` `wifi:"none"`, `mgcommands:1` | advertise Link setup (0x02) until set up, rotate with the gadget advertisement from one address; 0x03 if kept after setup |
-| R2 | developer mode | nothing on the device (community `pairing_auth:"none"`) | none |
+| R2 | the app's Allow community devices | nothing on the device (community `pairing_auth:"none"`) | none |
 | R3 | button press | `confirm_press` only; the prompt up from the first poll after `confirm_required` went out, with no timer; one press or tap confirms a first setup, any key; a re-setup never by the talk key, which dismisses it (no hold, no press time, no edge check); a tap elsewhere does nothing; `MGLS_PRESS_IGNORED` before; `mgls_dismiss()` ends it; simulated press only with the default-off define | every key to `mgls_press_key()` (the talk key `MGLS_KEY_TALK`, another `MGLS_KEY_OTHER`); `set_up()`; a tap on the Confirm disc to `mgls_confirm_gesture()`; the back gesture to `mgls_dismiss()`; the prompt on the events; never push-to-talk while pending; the bench console |
 | R4 | SDK token, device token | `sdk_token` in `pairing_confirmed` from the getter (absent: no field + `MGLS_EV_NO_SDK_TOKEN`); one `commit()` of tokens + K + markers before `auth_ok`; `error_storage` on failure; tokens never logged | the SDK token source; `commit()` / `erase()` (`mgls_store.h`); the token proof handler; show "no SDK token" |
 | R5 | names | `mgls_format_name()`: `MuseGadget-<Model>-XXXXXX` (`MG-` deferred) | the scan response (the name fits in 31 bytes with 7 to spare for a 22-char name) |

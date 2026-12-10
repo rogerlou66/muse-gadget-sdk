@@ -32,8 +32,9 @@
  *                        key id (16 bytes), when setup provisioned one
  *   mg/setup/vm, vm1     the vm_id the key is bound to, when setup sent one
  *   mg/setup/done        the commit record: magic, flags (setup complete,
- *                        Wi-Fi skipped, device key held, node id gadget-
- *                        for a new setup, else homelink-), which slot holds
+ *                        Wi-Fi skipped, device key held, node id gadget-:
+ *                        every new setup; without it homelink-, from an
+ *                        earlier setup), which slot holds
  *                        the set, its lengths and the key's vm_kind
  *
  * ZMS writes one entry atomically, not several, so "done" is the commit
@@ -162,11 +163,11 @@ int mg_setup_store_get_k(uint8_t k[MG_SETUP_K_LEN]);
 int mg_setup_store_erase(void);
 
 /*
- * The offline clips must go when the gadget's owner changes (with
- * CONFIG_MG_AUDIO_QUEUE). A re-setup's commit record carries the mark, so it
- * is durable exactly when the new set is (a failed or abandoned re-setup
- * leaves none); Forget stores it as its own entry, mg/setup/clips, before it
- * erases the setup (mg_setup_store_erase() keeps it). While either is there,
+ * The offline clips must go when the gadget's owner changes, on every build
+ * for a board with a clip store (CONFIG_MG_CLIP_STORE). A re-setup's commit
+ * record carries the mark, so it is durable exactly when the new set is (a
+ * failed or abandoned re-setup leaves none); Forget stores it as its own
+ * entry, mg/setup/clips, before it erases the setup (mg_setup_store_erase() keeps it). While either is there,
  * the clips are due: erase them, then clear the mark; boot does so first if
  * a power loss came between.
  */

@@ -31,7 +31,7 @@ SIM = os.environ.get("MGLS_SIM", os.path.join(os.path.dirname(__file__), "build"
 REPO = os.environ.get("MGLS_REPO",
                       os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..")))
 SDK = "mgst_" + "T" * 43  # synthetic, the shape of a real one
-NODE = "homelink-000001"  # the sim's default address 02:00:00:00:00:01
+NODE = "gadget-000001"  # the sim's default address 02:00:00:00:00:01
 B64STD = string.ascii_letters + string.digits + "+/"
 
 
@@ -102,7 +102,7 @@ class DeviceInfoAndVectors(Base):
 
     def test_link_pairing_v5_vector(self):
         with open(os.path.join(REPO, "esp32/tests/vectors/link_pairing_v5.json")) as f:
-            v = next(x for x in json.load(f)["vectors"] if x["name"] == "community_v5")
+            v = next(x for x in json.load(f)["vectors"] if x["name"] == "community_gadget_v5")
         p = self.phone(private_value=1, mobile_nonce=unb64u(v["mobile_nonce"]))
         self.assertEqual(p.mobile_pub, v["mobile_pub"])
         self.sim.cmd("eph " + v["device_private_scalar_hex"])
@@ -143,7 +143,7 @@ class FullSetup(Base):
         self.assertEqual(self.sim.state()["ws"], 0, "workspace back after mgls_abort")
 
     def test_mtus(self):
-        for mtu in (23, 185, 247, 498):
+        for mtu in (23, 498):   # the extremes; 185 and 247 run in the other tests
             with self.subTest(mtu=mtu):
                 self.restart_sim("--sdk", SDK)
                 p, _, conf, a, r = self.setup_device(mtu)
@@ -1042,29 +1042,47 @@ class Storage(Base):
         self.assertEqual(self.sim.dump(), {})
 
     def test_every_fault_position(self):
+        """Re-provisioning with a torn flash operation at each position of the commit in turn, then a reboot: the
+        set the answer named (the new one for auth_ok, the old one for error_storage) is the one set kept. The
+        positions run until a commit finishes before its fault."""
         _, _, _, a1, r1 = self.setup_device()
         a2, r2 = token(600, 35), token(1300, 36)
-        for cut in range(1, 75):
+        outcomes = []
+        for cut in range(1, 10000):
+            fired = False
             with self.subTest(cut=cut):
                 self.sim.cmd("disconnect")
                 self.sim.notes.clear()
                 p = self.phone()
                 p.pair()
+                self.sim.logs.clear()
                 self.sim.cmd(f"flashfail {cut}")
                 st = p.provision(a2, r2)["status"]
                 self.sim.cmd("flashfail 0")
+                fired = "flash fault injected" in self.sim.logs
+                outcomes.append((fired, st))
                 d = self.sim.dump()
                 if st == "auth_ok":
-                    self.assertEqual(d["access"], a2.encode())
+                    self.assertEqual((d["access"], d["refresh"]), (a2.encode(), r2.encode()))
                     a1, r1, a2, r2 = a2, r2, a1, r1  # the next round replaces it again
                 else:
+                    self.assertTrue(fired, f"{st} without a fault")
                     self.assertEqual(st, "error_storage")
                     self.assertEqual((d["access"], d["refresh"]), (a1.encode(), r1.encode()))
+                if not (fired and st == "auth_ok"):
+                    # Only a torn erase of the old slot, after the new set is durable, may leave bytes there until the
+                    # next boot.
+                    self.assertEqual(self.sim.state()["other_blank"], 1, "two token sets before the reboot")
                 self.sim.cmd("disconnect")
                 self.sim.cmd("reboot")
                 d = self.sim.dump()
                 self.assertEqual((d["access"], d["refresh"]), (a1.encode(), r1.encode()))
                 self.assertEqual(self.sim.state()["other_blank"], 1, "two token sets")
+            if not fired:
+                break
+        else:
+            self.fail("every commit reached its fault")
+        self.assertIn((True, "error_storage"), outcomes, "no fault reached the commit")
 
     def test_oversized_provision_is_refused(self):
         p = self.phone(498)
@@ -1087,11 +1105,11 @@ class Storage(Base):
     def test_pair_the_session_cant_hand_back(self):
         # The device session hands the pair back in one credentials document of at most 2,048 B,
         # {"node_id":"..","access_token":"..","refresh_token":"..","access_expires_at":N} (N up to 20 digits, where
-        # the board keeps one): with this node_id the pair is at most 1,941 B. One byte over, or a byte that document
+        # the board keeps one): with this node_id the pair is at most 1,943 B. One byte over, or a byte that document
         # can't carry, is refused before anything is stored.
         self.setup_device()
         before = self.sim.dump()
-        for what, a, r in (("one byte over", token(600, 91), token(1342, 92)),
+        for what, a, r in (("one byte over", token(600, 91), token(1344, 92)),
                            ("a quote", token(600, 93), token(1300, 94) + '"'),
                            ("a control character", token(600, 95), "\x01" + token(1300, 96)),
                            ("a backslash", "\\" + token(600, 97), token(1300, 98))):
@@ -1105,7 +1123,7 @@ class Storage(Base):
         self.sim.cmd("disconnect")
         p = self.phone()
         p.pair()
-        a, r = token(600, 99), token(1341, 100)       # the document exactly 2,048 B with a 20-digit expiry
+        a, r = token(600, 99), token(1343, 100)       # the document exactly 2,048 B with a 20-digit expiry
         self.assertEqual(p.provision(a, r)["status"], "auth_ok")
         self.assertEqual(self.sim.dump()["refresh"], r.encode())
 

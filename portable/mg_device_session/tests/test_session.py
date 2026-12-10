@@ -73,7 +73,7 @@ SEALV = json.loads((SEAL_DIR / "mg-session-seal-v1.json").read_text())
 HELLO, STATE, DATA, CREDIT, ABORT, CREDS, UPDATE, SAVED = 0, 1, 3, 4, 5, 6, 7, 8
 FIRST, LAST, SEALED = 1, 2, 4
 K = bytes(range(32))
-NODE = "homelink-9e2a68"
+NODE = "gadget-9e2a68"
 ACCESS = "eyJhbGciOiJFUzI1NiJ9.access-0001." + "a" * 600
 REFRESH = "mgr_refresh_0001_" + "b" * 120
 CN1, DN1 = bytes(range(16)), bytes(range(0xF0, 0x100))
@@ -373,6 +373,42 @@ class SealedClear(unittest.TestCase):
         self.assertTrue(out[kinds.index(CLEAR) - 1][2] & LAST)
         self.assertEqual(s.events.count("CL 1"), 1, "erased once")
         self.assertEqual(clear_answer([f for f in out if f[1] == CLEAR], 2), b"\x01", "counter 2: credentials 0, data 1")
+        s.close()
+
+    @unittest.skipUnless(DATA_PATH, "an MGDS_DATA build")
+    def test_drops_a_data_message_not_started(self):
+        # mgcommands.h: a device message not yet started never goes out, its counter never used. The stack refused
+        # this one's first fragment (its counter reserved, no byte out): the clear drops it and the answer takes
+        # its counter, waiting for no credit.
+        s = self.session()
+        s.w(STATE_OPEN)
+        s.frames("pump")
+        s.cmd("budget 0")
+        lines = s.cmd("send " + bytes(1500).hex())
+        self.assertEqual([x for x in lines if x.startswith("N ")], [], "its first fragment refused")
+        self.assertEqual(self.send(s, clear_frames(0)), [], "no buffer: the answer waits")
+        self.assertIn("SENT 0", s.events, "the port's message dropped")
+        s.cmd("budget -1")
+        out = s.frames("pump")
+        self.assertEqual([f for f in out if f[1] == DATA], [], "it never goes out")
+        self.assertEqual(clear_answer([f for f in out if f[1] == CLEAR], 1), b"\x01", "counter 1, the data's")
+        s.close()
+
+    @unittest.skipUnless(DATA_PATH, "an MGDS_DATA build")
+    def test_an_owed_close_goes_before_the_answer(self):
+        # The device's own open_request [0], refused by the stack, is still owed when a clear is taken: it goes,
+        # then the answer (as ESP32 and Zephyr send it), never lost to the session's end.
+        s = self.session()
+        s.w(STATE_OPEN)
+        s.frames("pump")
+        s.cmd("budget 0")
+        s.cmd("openreq 0")
+        s.cmd("poll 0")
+        self.assertEqual(self.send(s, clear_frames(0)), [], "no buffer: both wait")
+        s.cmd("budget -1")
+        out = s.frames("pump")
+        self.assertEqual(out[:1], [OPEN_REQ0], "the close first")
+        self.assertEqual(clear_answer(out[1:], 1), b"\x01")
         s.close()
 
     def test_erased_while_an_answer_goes_out(self):

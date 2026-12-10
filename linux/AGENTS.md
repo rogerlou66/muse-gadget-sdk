@@ -35,7 +35,7 @@ pairing and control protocols, so the same app pairs either.
 | `ble_framing.py` | Chunked BLE framing (`0xFE`, index, total, payload) |
 | `ble_setup.py` | Setup commands behind the GATT characteristics (no BlueZ dependency) |
 | `ble_server.py` | BlueZ GATT peripheral and advertisement over D-Bus (GLib loop) |
-| `identity.py` | Persistent identity: the pairing's node id (`homelink-xxxxxx`, or `gadget-xxxxxx` with `MUSEGADGET_GADGET_NODE_ID=1`), `MuseGadgetXXXXXX` BLE name |
+| `identity.py` | Persistent identity: the pairing's node id (`gadget-xxxxxx`), `MuseGadgetXXXXXX` BLE name |
 | `muse_api.py` | `fetch_vms` and device token refresh |
 | `server_hosts.py` | The only server hosts pairing may name: the Muse app's `api_url`, `api_url_v2` and `noise_host` |
 | `tls.py` | The TLS context for every HTTPS and WSS connection: the system trust store, refused while it has a compromised root CA (a retired one only logs a warning) |
@@ -55,7 +55,7 @@ pairing and control protocols, so the same app pairs either.
 | `config.py` | Device state: the state directory, its JSON files and the SDK token |
 | `doctor.py`, `network.py` | `musegadget doctor`'s read-only checks, connectivity checks during setup |
 | `noise/` | Noise XX handshake, framing and service envelopes |
-| `data/` | The systemd unit, the OpenRC service script, the hash-pinned `requirements.lock` and the default `guide.md`, shipped in the package |
+| `data/` | The systemd unit, the OpenRC service script, the dinit service description, the hash-pinned `requirements.lock` and the default `guide.md`, shipped in the package |
 
 ## Prerequisites
 
@@ -127,8 +127,11 @@ root's uv use only the copy of the CA bundle it checked (`CA_FILE`, in
 
 Installer flags: `--sdk-token TOKEN`, `--run-as USER`, `--no-pair`, `--yes`,
 `--from SOURCE`, `--proxy URL`, `--no-proxy HOSTS`, `--uninstall`, `--purge`. The installer is ShellCheck-clean;
-keep it that way. Root runs everything under `/opt/musegadget`, so the
-installer never runs a file there that another account could have changed.
+keep it that way. It writes files from a pipe with `write_root_file` (a new
+root-only file beside the target, then a rename), never `install /dev/stdin`,
+which uutils' install (Ubuntu 26.04) refuses over an existing file. Root runs
+everything under `/opt/musegadget`, so the installer never runs a file there
+that another account could have changed.
 To move to a new uv, update `UV_VERSION` and both checksums for each target
 in `uv_release`, from the release's `.sha256` files and the binaries in the
 archives. `tests/test_install_sh.py` checks that each target has both.
@@ -143,7 +146,15 @@ sudo musegadget info                 # identity and pairing state
 
 State lives in `/var/lib/musegadget` (mode 0700): `identity.json` survives
 unpairing, `pairing.json` holds the device tokens, and `error_report.json`
-exists only while the service runs or a crash report waits to be sent. The local socket is
+exists only while the service runs or a crash report waits to be sent.
+Unpairing (`musegadget unpair`, the Muse removing the device, a revoked
+token) removes everything there but `config.KEEP_FILES` (the identity, the SDK
+token, that run record and the pairing lock), so a file added later goes with
+the owner too; the pairing goes last. Pairing, token rotation and unpairing hold
+`config.owner_lock()`, so an unpair for an older pairing leaves a newer one, and
+a new pairing, first or forced, starts from those files alone
+(`config.save_pairing()`). Only the default state directory, or one this package
+made (`config.OWNED_MARK_FILE`), is swept; any other gives up only its pairing. The local socket is
 `/run/musegadget/musegadget.sock`, owned by root and the run-as account's group.
 Besides messages, a local client can send `{"op": "muse_name"}` to get
 `{"ok": true, "muse_name": "..."}`: the name the user gave their Muse, or null
@@ -164,16 +175,18 @@ never has a command's parameters, output or error message.
   with **no hyphen**: the apps compare the text after the prefix with the six
   hex digits that end the node id. `get_device_info` must report
   `model: "hatch_link"`.
-- Node ids: with `MUSEGADGET_GADGET_NODE_ID=1` in the pairing's environment
-  (`sudo env MUSEGADGET_GADGET_NODE_ID=1 musegadget pair`), a new pairing
-  offers `gadget-` and those six digits (lowercase) in `get_device_info` and
-  the transcript; without it (the default) it offers `homelink-` and the same digits. Either way it
-  stores the id in `pairing.json` with the tokens it was issued for. That stored id is the one in use
-  (`link.register`, token refresh, chat turns) until the device is paired
-  again, so a pairing made before ids were stored keeps `homelink-xxxxxx`.
-  `Identity.node_id` is that id (`load_or_create()` reads it from the
-  pairing, and `Service` follows the pairing it connects with), or, while
-  not paired, the one a new pairing offers. Never rename a stored id.
+- Node ids: a new pairing offers `gadget-` and those six digits (lowercase)
+  in `get_device_info` and the transcript, and stores the id in
+  `pairing.json` with the tokens it was issued for. That stored id is the one
+  in use (`link.register`, token refresh, chat turns) until the device is
+  paired again, so one paired with `homelink-xxxxxx` by an earlier version
+  keeps it. A pairing made before ids were stored names none: its tokens are
+  another id's, so neither the service (`config.pairing_problem()`) nor
+  `voice-call` (`Identity.paired_node_id()`) uses it, and the device is paired
+  again (the installer does it with `--force`). `Identity.node_id` is the stored id
+  (`load_or_create()` reads it from the pairing, and `Service` follows the
+  pairing it connects with), or, while not paired, the one a new pairing
+  offers. Never rename a stored id.
 - The apps always scan Wi-Fi and send `provision_v2` with an SSID. When the
   device is online it offers one open network, "the current connection", and
   ignores the Wi-Fi fields it gets back. It never stores them.
@@ -248,9 +261,16 @@ never has a command's parameters, output or error message.
   the admission record. Do not imply that this client implements resumption.
 - Set the configured voice app ID on the Noise upgrade query. Per-request
   app-ID headers are not a substitute. Keep ordinary chat ACKs buffered.
-- Admit only `mcu-wearable` audio calls. Wait for HTTP success and matching
-  call/session readiness before microphone upload. Explicitly end the call
-  before upload EOS, including failure/cancellation paths, with bounded cleanup.
+- The admission record names no device class. Muse's wearable class
+  (`mcu-wearable`) drops speech it takes as not addressed to it, which loses a
+  call's opening sentences (#344). Spoken turns outside calls can still ask
+  for it (`device=` on `send_chat` and `send_voice`, below).
+- The admission record carries `"screen": false`: this client has no screen.
+  A gadget with its own display passes `VoiceCall(..., screen=True)`, which
+  leaves the key out; nothing sends `true`.
+- Wait for HTTP success and matching call/session readiness before microphone
+  upload. Explicitly end the call before upload EOS, including
+  failure/cancellation paths, with bounded cleanup.
 - PCM is signed 16-bit LE, mono 24 kHz, up to 960 samples per 40 ms upload.
   Bound response chunks, lines, decoded audio and playback. Silence keepalives
   are not activity and must not hold the mic gate shut.
@@ -301,8 +321,9 @@ never has a command's parameters, output or error message.
   ICE-lite check over UDP and RFC 4571 TCP at once (the first to answer
   carries the call), repeated as consent. Accept media only from the endpoint's
   SSRCs, inside the SRTP replay window, and bound every parse and reassembly.
-  Admit only `mcu-wearable` video. End the call explicitly on every path. Video
-  never blocks or ends the call; drops resume at a keyframe (ask with a PLI).
+  The JOIN names no device class either. End the call explicitly on every
+  path. Video never blocks or ends the call; drops resume at a keyframe (ask
+  with a PLI).
   `rtc_fake_edge.py` is the loopback media endpoint for tests.
 
 ## Adding a command
@@ -336,27 +357,24 @@ listed here. Everything else is internal and can change.
 - `identity.load_or_create()` returns the device `Identity`. It creates one on
   first use and keeps it across unpairing.
 - `Identity.node_id` is the ID that Muse knows the device by: the one stored
-  with its pairing (a pairing made before ids were stored keeps
-  `homelink-xxxxxx`), or, while it isn't paired, the one a new pairing
-  offers (`Identity.setup_node_id`: `gadget-xxxxxx` when
-  `MUSEGADGET_GADGET_NODE_ID` is `1`, else `homelink-xxxxxx`). `load_or_create()` reads it from the pairing, and
-  `Service` follows the pairing it connects with.
+  with its pairing, or, while it isn't paired, the one a new pairing
+  offers (`Identity.setup_node_id`, `gadget-xxxxxx`). `load_or_create()`
+  reads it from the pairing, and `Service` follows the pairing it connects with.
   `Identity.ble_name` is the name the Muse app shows during pairing.
 - `config.state_dir()` is the directory for device state. Set
   `MUSEGADGET_STATE_DIR` to move it.
 - `config.load_json(name)`, `config.save_json(name, data)` and
   `config.delete_json(name)` read, write and remove one JSON file in the state
   directory. `save_json` writes atomically and makes the file readable only by
-  its owner.
+  its owner. Unpairing removes every file there but `config.KEEP_FILES`
+  (`config.forget_owner()`): keep what belongs to the device rather than its
+  owner somewhere else.
 - `config.sdk_token()` returns the SDK token from `MUSEGADGET_SDK_TOKEN` or the
   state directory, or `None`. It raises `ValueError` for a token that
   gadgets.muse.ai could not have issued.
 - `config.PAIRING_FILE` is the file that holds the pairing.
 - `config.STATE_DIR_ENV` and `config.SDK_TOKEN_ENV` hold the names of the two
   environment variables, `MUSEGADGET_STATE_DIR` and `MUSEGADGET_SDK_TOKEN`.
-  `config.GADGET_NODE_ID_ENV` names `MUSEGADGET_GADGET_NODE_ID`: `1` makes a
-  new pairing offer a `gadget-` node id. It is off by default; turn it on for
-  development.
 
 ### Pairing
 

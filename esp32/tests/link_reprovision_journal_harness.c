@@ -168,7 +168,7 @@ static void old_setup(void) {
     put("setup_wifi", "skipped");
     put("setup_complete", "1");
     put("pair_sdk_hint", "mgst_abcdefg");
-    put("node_id", "homelink-1a2b3c");   // stored with K
+    put("node_id", "gadget-1a2b3c");   // stored with K
     put("node_key", "device-level");   // never part of setup
 }
 
@@ -186,7 +186,7 @@ static void check_old(const char *when) {
     CHECK(get("setup_complete") && strcmp(get("setup_complete"), "1") == 0, "%s: marker", when);
     CHECK(get("pair_sdk_hint") && strcmp(get("pair_sdk_hint"), "mgst_abcdefg") == 0, "%s: hint", when);
     CHECK(!get("username") && !get("api_url_v2") && !get("noise_host"), "%s: absent stays absent", when);
-    CHECK(get("node_id") && strcmp(get("node_id"), "homelink-1a2b3c") == 0, "%s: node id", when);
+    CHECK(get("node_id") && strcmp(get("node_id"), "gadget-1a2b3c") == 0, "%s: node id", when);
     CHECK(get("node_key") != NULL, "%s: device key", when);
     for (size_t i = 0; i < MAX_ENTRIES; i++) {
         CHECK(!s_entries[i].used || strncmp(s_entries[i].key, "rp_", 3) != 0,
@@ -204,7 +204,8 @@ static void overwrite(void) {
     CHECK(config_set_str("api_url_v2", "https://api"), "write api");
     CHECK(config_set_str("mg_proof_k", "ffee"), "write key");
     CHECK(config_set_str("pair_sdk_hint", "mgst_zzzzzzz"), "write hint");
-    CHECK(config_set_str("node_id", "homelink-ffffff"), "write node id");
+    CHECK(config_set_str("node_id", "gadget-ffffff"), "write node id");
+    CHECK(config_set_str("setup_vm", "4e024627-69ec-4c83-a7fa-9ff8b8d73c61"), "write setup VM");
 }
 
 static void test_begin_keeps_the_old_setup_aside(void) {
@@ -215,7 +216,7 @@ static void test_begin_keeps_the_old_setup_aside(void) {
     CHECK(get("rp_at") && strcmp(get("rp_at"), s_long_token) == 0, "access copied");
     CHECK(strcmp(get("rp_rt"), "old-refresh") == 0 && get("rp_k") && get("rp_wifi") && get("rp_hint"),
           "the rest copied");
-    CHECK(!get("rp_user") && !get("rp_api2") && !get("rp_vm"), "absent copied as absent");
+    CHECK(!get("rp_user") && !get("rp_api2") && !get("rp_vm") && !get("rp_svm"), "absent copied as absent");
     // Nothing of the setup itself changed.
     CHECK(strcmp(get("access_token"), s_long_token) == 0 && strcmp(get("setup_complete"), "1") == 0,
           "live untouched");
@@ -231,6 +232,18 @@ static void test_rollback_restores_exactly(void) {
     // Rollback with nothing open: nothing to do.
     CHECK(config_reprovision_rollback(), "idle rollback");
     check_old("idle rollback");
+}
+
+// The VM setup named comes back with the rest when a setup again fails.
+static void test_rollback_restores_the_setup_vm(void) {
+    old_setup();
+    put("setup_vm", "vm-old");
+    CHECK(config_reprovision_begin(), "begin");
+    overwrite();
+    CHECK(strcmp(get("setup_vm"), "4e024627-69ec-4c83-a7fa-9ff8b8d73c61") == 0, "new setup VM written");
+    CHECK(config_reprovision_rollback(), "rollback");
+    CHECK(get("setup_vm") && strcmp(get("setup_vm"), "vm-old") == 0, "old setup VM back");
+    CHECK(!get("rp_svm") && !config_reprovision_open(), "journal gone");
 }
 
 static void test_commit_keeps_the_new_setup(void) {
@@ -334,6 +347,9 @@ static void test_resets_erase_the_journal_first(void) {
     CHECK(config_reprovision_begin(), "begin");
     overwrite();
     CHECK(config_clear_setup(), "clear setup");
+    // A setup reset is the owner's durable one: writes wait for the restart
+    // that follows it, and boot finishes the reset before the journal.
+    CHECK(config_resume_owner_reset(), "boot after the reset");
     CHECK(!config_reprovision_open() && !get("rp_at") && !get("access_token") && !get("setup_complete"),
           "all gone");
     CHECK(!get("node_id") && !get("rp_node") && !get("mg_proof_k"), "node id and K gone with the rest");
@@ -369,7 +385,7 @@ static void check_after_update(const char *when, bool want_new) {
               "%s: the old pair and its expiry", when);
         CHECK(config_get_token_expires() == 1700000000ull, "%s: the old expiry read", when);
     }
-    CHECK(strncmp(get("mg_proof_k"), "0011", 4) == 0 && strcmp(get("node_id"), "homelink-1a2b3c") == 0,
+    CHECK(strncmp(get("mg_proof_k"), "0011", 4) == 0 && strcmp(get("node_id"), "gadget-1a2b3c") == 0,
           "%s: K and node id unchanged", when);
     CHECK(strcmp(get("setup_complete"), "1") == 0 && strcmp(get("setup_wifi"), "skipped") == 0,
           "%s: still set up", when);
@@ -467,6 +483,7 @@ static void test_token_update(void) {
 int main(void) {
     test_begin_keeps_the_old_setup_aside();
     test_rollback_restores_exactly();
+    test_rollback_restores_the_setup_vm();
     test_commit_keeps_the_new_setup();
     test_power_loss_before_the_commit();
     test_failures();

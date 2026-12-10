@@ -138,15 +138,17 @@ The firmware hands it to the app in Link setup's `pairing_confirmed`.
   directory outside the source tree.
 - **Never store or check it in anywhere unprotected**: not in a tracked file,
   a committed or generated config/header inside the repo (gitignored is not
-  protected), a test fixture, a commit message, a diff, a log, a paste, an
-  artifact, chat, or a world-readable path such as `/tmp` or a shared folder.
+  protected), a test fixture, a commit message, a diff, a log, a CI or build
+  artifact, a paste or file-sharing site, chat, or a world-readable path such
+  as `/tmp` or a shared folder.
 - **Never print any of it**: not even a prefix. Its length and a SHA-256
   prefix (`48 chars, sha256 1a2b3c4d`) are enough to tell tokens apart, in a
   log, a tool's output or a report alike.
-- **An image with the token compiled in is a secret too**: don't upload it to
-  artifacts, GitHub/GHE releases, pastes or shared storage. Release images
-  that are published either carry no token (the token is written on the
-  device, e.g. over a console or the web flasher) or are built without one.
+- **An image with the token compiled in is a secret too**: don't upload it as
+  a CI or build artifact, or to a release page, a paste or file-sharing site
+  or shared storage. Release images that are published either carry no token
+  (the token is written on the device, e.g. over a console or the web
+  flasher) or are built without one.
 - If a token is ever committed, uploaded or printed, stop and tell the owner
   at once so it can be revoked; don't try to hide it with a new commit.
 
@@ -498,26 +500,22 @@ statuses, `link_pairing.c` session, `app.c` phases):
   `cvm_supported: true` (the phone
   runs the device session, the attestation handshake included), `mgcommands: 1`. The
   node id is `gadget-` and the last six hex digits of the advertised name in
-  lowercase (`MuseGadget-1A2B3C` is `gadget-1a2b3c`; `homelink-`
-  confused community gadgets with the Home Link),
-  with `CONFIG_MG_NODE_ID_GADGET` (off by default; turn it on when the
-  apps you pair with classify gadget nodes by family; `overlay-bench.conf`
-  and BabbleSim turn it on); without it `homelink-1a2b3c` as before. A setup offers its form (device_info, the
-  transcript, pairing_ready), derives K with it and stores it with K (the
-  commit record's flag 0x10 for gadget-, kept by token updates); a gadget
-  keeps the id it was set up with, K, session, sealed credentials and
-  link.register included, whatever a later image offers, until it is set up
-  again: no forced re-pair (`mg_identity_node_id()` is the id in use,
-  `mg_identity_offer_node_id()` what a setup offers; host `test_node_ids`,
-  `test_handover_node_id`).
+  lowercase (`MuseGadget-1A2B3C` is `gadget-1a2b3c`). A setup offers it
+  (device_info, the transcript, pairing_ready), derives K with it and stores
+  its form with K (the commit record's flag 0x10, kept by token updates); a
+  gadget set up with `homelink-1a2b3c` by an earlier image (a record without
+  the flag) keeps that id, K, session, sealed credentials and link.register
+  included, until it is set up again (`mg_identity_node_id()` is the id in
+  use, `mg_identity_offer_node_id()` what a setup offers; host
+  `test_node_ids`, `test_handover_node_id`).
   A product in the Muse
   Gadget catalog sets its model code (`CONFIG_MG_DEVICE_PRODUCT_CODE`, e.g.
   `XN54`): `MuseGadget-XN54-1A2B3C`, with the same node id. The XIAO's is
   `XN54` (its board `.conf`): it advertises `MuseGadget-XN54-1A2B3C`
-  (node id `gadget-1a2b3c` with `CONFIG_MG_NODE_ID_GADGET`). The host and unit Link setup
-  replays offer `homelink-`, the form `community_v5` was made with; host
-  `test_setup_crypto` checks `community_gadget_v5` (node `gadget-000001`)
-  and `test_node_ids` sets up with the `gadget-` form.
+  (node id `gadget-1a2b3c`). The host Link setup replays use
+  `community_gadget_v5` (node `gadget-000001`); `test_setup_crypto` checks
+  every community vector. `CONFIG_MG_NODE_ID_GADGET` is gone: drop it from
+  your own configs (Kconfig refuses an unknown symbol).
 - **provision_v2** is token-only: `access_token`, `refresh_token` and
   `token_type: "device"` are required (`error_missing_credentials`); a
   nonempty `ssid` or `password` gets `error_wifi_unsupported` and stores
@@ -916,7 +914,13 @@ supersedes.
   `invalid_value`, its credit back and its counter used, so a clear or
   credentials_update plaintext relabeled as data fails as data; from a
   sealed clear's erase on, data and credentials_update are refused (credit
-  back, no counter, nothing stored), so the clear's [1] still means erased.
+  back, no counter, nothing stored), so the clear's [1] still means erased,
+  and nothing reopens the session: a state open, wake and any other
+  sub-command but hello, credit, data, abort and a state that closes
+  (which ends the message part way out ahead of the answer) get
+  `invalid_value`, an open_request [1] not yet out is dropped (a [0] goes
+  first) and none is asked (the vectors' "a state open while a sealed
+  clear's answer waits").
   A credentials_update's plaintext starts with `{` (no whitespace before the
   object). A token proof `clear` (any setup erase) or a
   new challenge ends the session at once: nothing it queued goes out.
@@ -1119,7 +1123,8 @@ Raw link throughput: `device_action throughput_test` (mgcommands.h,
 Throughput test; `src/mg_throughput.c`). It runs for any central on every
 build, proof or not (mgcommands.h, Token proof: the display and test
 commands stay open; unit `test_privileged_need_proof`). Send streams numbered MTU-3 byte
-notifications from a thread of its own, the notification queue kept full;
+notifications from a thread of its own, the notification queue kept full
+(a read_clip meanwhile is busy: unit `test_audio_queue_commands`);
 receive counts the client's Data writes with latency off for as long as
 they come. Each logs `mg.ble: throughput send|receive: … B in … packets, …
 ms (… B/s), … gaps` and reports it to the client. `python3
@@ -1495,7 +1500,10 @@ need too:
   keeps the mark and boot starts the erase over (`mg_setup_clips_resume()`,
   after the update's slot check; not in SAFE mode); a clip store that
   didn't mount keeps it too, never taken for a build without one
-  (`mg_clips_owed_step()`, host `test_clips_owed`). If a firmware update
+  (`mg_clips_owed_step()`, host `test_clips_owed`). A build without the
+  queue on a board with a clip store (`CONFIG_MG_CLIP_STORE`) stores the
+  mark too and keeps it, so the next image with the queue erases the store
+  before listing a clip. If a firmware update
   holds the slot at the owner change, or takes it during the erase, the
   mark stays and the erase runs when the queue takes the slot back (at
   boot or once the new image is kept). A new clip's header is written
@@ -1953,10 +1961,11 @@ recovery:
   shows `audio 0`, and the capture doesn't move the link (no "mic" activity).
   - **A talk press in the connect burst** (the client's link is up but it
     isn't proven, or not ready: subscribed, request_status, push-to-talk on)
-    is a held live turn: SBC 16 kHz (the clip format,
-    announced by its own change_data_type at go-live whatever audio_codec
-    says), its button_down, audio and button_up held, live with everything
-    held once the client is proven and ready; not within 3 s of the press
+    is a held live turn: SBC 16 kHz (the default clip format, an SBC clip
+    with `CONFIG_MG_CLIP_LC3_16KBPS` too; announced by its own
+    change_data_type at go-live whatever audio_codec says), its
+    button_down, audio and button_up held, live with everything held once
+    the client is proven and ready; not within 3 s of the press
     (`MG_AUDIO_HELD_TURN_MS`), or the link drops, the held audio opens an
     offline clip (back-dated to the press) and the turn goes on into it (or
     is saved whole, for a turn already over); with no queue it stays held
@@ -2164,7 +2173,7 @@ How each is exercised: host `test_nus_policy` (the board words' lock),
 (`src/mg_smp_req_gen.c`'s reassembly wraps in `smp_bt`'s call order: a
 partial request from a connection that's gone dropped, each request stamped
 with its first fragment's connection); the unit suite
-`tap`; and the BabbleSim gadget-homelink build (`tests/run_all.sh`), which
+`tap`; and the BabbleSim gadget-hooks build (`tests/run_all.sh`), which
 turns on `tests/Kconfig.ext`'s `CONFIG_MG_TEST_BOARD_HOOKS` (simulation
 only): `tests/app_ext.cmake` adds `tests/board_hooks.c`, which defines the
 hooks as a board would and logs each call (the run checks the reset cause
@@ -2245,7 +2254,8 @@ complete`/`half-written setup` and `not set up` lines tell what boot found).
 
 `tests/host` runs anywhere with a C and a C++ compiler and mbedTLS (Homebrew
 `mbedtls`, Debian `libmbedtls-dev`; found with `pkg-config mbedcrypto`, or
-set `PSA_CFLAGS` / `PSA_LIBS`), with AddressSanitizer and UBSan:
+set `PSA_CFLAGS` / `PSA_LIBS`), with AddressSanitizer and UBSan
+(`HOST_SANITIZERS`, as in `esp32/tests`; empty on a host without their runtimes):
 
 ```sh
 python3 tests/host/run.py       # -v for the firmware's log lines
@@ -2367,8 +2377,8 @@ Apple silicon included (above).
   re-setup's commit, Forget, a clip being recorded) and at the next boot
   after a power loss before the erase; the typed settings list with and without a
   vibration motor (the `slot1` configuration has none, like the XIAO), the
-  mic high-pass's primed start, the throughput test (packet format, gaps,
-  refusals), and the token proof through the engine with Zephyr's PSA Crypto
+  mic high-pass's primed start, the throughput test (refusals, a short
+  packet), and the token proof through the engine with Zephyr's PSA Crypto
   and ZMS (every vector frame by frame, clear, the commands that need it,
   set_unix_time storing only when proven, output ending when the match is
   reset) (`test_proof.c`).
@@ -2385,8 +2395,8 @@ Apple silicon included (above).
   again on that connection (the hook holds the button 3 s; the old K fails the
   proof, the new one matches), clear, reconnect (Link setup advertised, no
   token). The Link setup payload's flags byte is checked (0x02). `setup`
-  runs twice: on the bench build's `gadget-` node id and on a gadget built
-  with the default (`homelink-`, `gadget-homelink`).
+  runs twice: on the bench build and on the board hooks' build
+  (`gadget-hooks`).
 - `tests/smp_link` (native_sim, clients on the Mac): the Muse apps' update
   flows as `smplink.py` models them: update at several MTUs, resume (from the
   first block too), a stale partial request (a lost write), a corrupted
