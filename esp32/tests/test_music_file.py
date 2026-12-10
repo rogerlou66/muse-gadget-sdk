@@ -5,8 +5,13 @@ import os
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from host_sanitizers import sanitizer_flags  # noqa: E402
+
 ROOT=Path(__file__).resolve().parents[1]
 
 class MusicFile(unittest.TestCase):
@@ -37,7 +42,7 @@ int main(int argc,char **argv) {
 }
 ''')
         src=ROOT/'components/muse';cls.binary=cls.work/'decode'
-        subprocess.run(['cc','-std=c11','-O1','-fsanitize=address,undefined','-I'+str(src),'-I'+str(ROOT/'components/minimp3/include'),str(cls.work/'main.c'),str(src/'muse_music_file.c'),'-lm','-o',str(cls.binary)],check=True)
+        subprocess.run(['cc','-std=c11','-O1',*sanitizer_flags(),'-I'+str(src),'-I'+str(ROOT/'components/minimp3/include'),str(cls.work/'main.c'),str(src/'muse_music_file.c'),'-lm','-o',str(cls.binary)],check=True)
 
     def decode(self,path,frames=960):
         return subprocess.run([str(self.binary),str(path),str(frames)],capture_output=True)

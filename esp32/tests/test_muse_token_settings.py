@@ -1,8 +1,13 @@
 """Exercise the actual settings refresh without requiring LVGL or hardware."""
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from host_sanitizers import sanitizer_flags  # noqa: E402
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -85,7 +90,7 @@ int main(void) {
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp)
             (p / 'settings.c').write_text(code)
-            result = subprocess.run(['cc', '-std=c11', '-fsanitize=address,undefined',
+            result = subprocess.run(['cc', '-std=c11', *sanitizer_flags(),
                                      str(p / 'settings.c'), '-o', str(p / 'settings')], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             result = subprocess.run([str(p / 'settings')], capture_output=True, text=True)

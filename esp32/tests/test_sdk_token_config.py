@@ -1,8 +1,13 @@
 """Exercise production identity and serial token code with synthetic credentials."""
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from host_sanitizers import sanitizer_flags  # noqa: E402
+
 
 ROOT = Path(__file__).resolve().parents[1]
 MAIN = ROOT / 'main'
@@ -111,7 +116,7 @@ int main(int argc,char **argv) {
 }
 '''
             (p / 'check.c').write_text(code)
-            result = subprocess.run(['cc', '-std=c11', '-fsanitize=address,undefined',
+            result = subprocess.run(['cc', '-std=c11', *sanitizer_flags(),
                                      '-I' + str(p), '-I' + str(MAIN), str(MAIN / 'identity.c'),
                                      str(p / 'check.c'), '-o', str(p / 'check')], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -127,7 +132,7 @@ int main(int argc,char **argv) {
             # Web-flasher-style builds start without any embedded SDK token.
             config = p / 'sdkconfig.h'
             config.write_text(config.read_text().replace('mgst_' + 'C' * 42 + 'A', ''))
-            result = subprocess.run(['cc', '-std=c11', '-fsanitize=address,undefined',
+            result = subprocess.run(['cc', '-std=c11', *sanitizer_flags(),
                                      '-I' + str(p), '-I' + str(MAIN), str(MAIN / 'identity.c'),
                                      str(p / 'check.c'), '-o', str(p / 'check')], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

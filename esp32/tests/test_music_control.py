@@ -2,8 +2,13 @@
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from host_sanitizers import sanitizer_flags  # noqa: E402
+
 ROOT=Path(__file__).resolve().parents[1]
 
 class MusicControl(unittest.TestCase):
@@ -99,7 +104,7 @@ int main(void) {
 '''
             (p/'main.c').write_text(prefix+'\n#include "engine.inc"\n'+suffix)
             src=ROOT/'components/muse'
-            r=subprocess.run(['cc','-std=gnu11','-O1','-pthread','-fsanitize=address,undefined',
+            r=subprocess.run(['cc','-std=gnu11','-O1','-pthread',*sanitizer_flags(),
                 '-DMUSE_MUSIC_DIRECTORY="'+str(directory)+'"','-I'+str(p),'-I'+str(src),'-I'+str(ROOT/'components/minimp3/include'),
                 str(p/'main.c'),str(src/'muse_music_file.c'),'-lm','-o',str(p/'control')],capture_output=True,text=True)
             self.assertEqual(r.returncode,0,r.stdout+r.stderr)

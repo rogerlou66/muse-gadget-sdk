@@ -1,8 +1,13 @@
 """Repeat remote image draws wake a reused image buffer; size is known at boot."""
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from host_sanitizers import sanitizer_flags  # noqa: E402
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -66,7 +71,7 @@ int main(void) {
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp)
             (p/'image.c').write_text(code)
-            r = subprocess.run(['cc', '-std=c11', '-fsanitize=address,undefined',
+            r = subprocess.run(['cc', '-std=c11', *sanitizer_flags(),
                 str(p/'image.c'), '-o', str(p/'image')], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr)
             r = subprocess.run([str(p/'image')], capture_output=True, text=True)

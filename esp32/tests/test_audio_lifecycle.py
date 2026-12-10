@@ -1,8 +1,13 @@
 """Exercise codec rollback and concurrent power/setters from production code."""
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from host_sanitizers import sanitizer_flags  # noqa: E402
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -170,7 +175,7 @@ int main(void) {
             p = Path(tmp)
             (p / "audio.c").write_text(prefix + lifecycle + suffix)
             built = subprocess.run([
-                "cc", "-std=gnu11", "-pthread", "-fsanitize=address,undefined",
+                "cc", "-std=gnu11", "-pthread", *sanitizer_flags(),
                 "-I" + str(ROOT / "components/muse"), str(p / "audio.c"),
                 "-o", str(p / "audio"), "-lm"], capture_output=True, text=True)
             self.assertEqual(built.returncode, 0, built.stdout + built.stderr)

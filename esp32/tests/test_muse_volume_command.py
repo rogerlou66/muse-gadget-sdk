@@ -1,8 +1,13 @@
 """BOX0 remote volume uses the same settings as its local menu and codec."""
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from host_sanitizers import sanitizer_flags  # noqa: E402
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -58,7 +63,7 @@ int main(void) {
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp)
             (p / 'volume.c').write_text(code)
-            result = subprocess.run(['cc', '-std=c11', '-fsanitize=address,undefined',
+            result = subprocess.run(['cc', '-std=c11', *sanitizer_flags(),
                 '-I'+str(jsondir), str(p/'volume.c'), str(jsondir/'cJSON.c'),
                 '-o', str(p/'volume')], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)

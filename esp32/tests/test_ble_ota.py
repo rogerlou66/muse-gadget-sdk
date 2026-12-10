@@ -28,6 +28,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from pixel_test_sanitizers import ASAN_OPTIONS
 from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -74,7 +75,7 @@ class BleOtaTest(unittest.TestCase):
             ], capture_output=True, text=True)
             self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
             ran = subprocess.run([str(binary)], capture_output=True, text=True,
-                                 env={**os.environ, "ASAN_OPTIONS": "detect_leaks=1:abort_on_error=1",
+                                 env={**os.environ, "ASAN_OPTIONS": ASAN_OPTIONS + ":abort_on_error=1",
                                       "UBSAN_OPTIONS": "halt_on_error=1"})
             self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
 

@@ -1,8 +1,13 @@
 """Check production WebSocket framing and request errors across reconnects."""
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from host_sanitizers import sanitizer_flags  # noqa: E402
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -13,7 +18,7 @@ class NoiseFrameLifecycle(unittest.TestCase):
             p = Path(tmp)
             (p / "frames.cpp").write_text(code)
             built = subprocess.run([
-                "c++", "-std=c++17", "-fsanitize=address,undefined",
+                "c++", "-std=c++17", *sanitizer_flags(),
                 "-I" + str(ROOT / "main"), str(p / "frames.cpp"),
                 "-o", str(p / "frames")], capture_output=True, text=True)
             self.assertEqual(built.returncode, 0, built.stdout + built.stderr)

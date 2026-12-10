@@ -1,8 +1,13 @@
 """Verify main-chat routing, device identity and BOX0-only spoken instructions."""
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from host_sanitizers import sanitizer_flags  # noqa: E402
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -83,11 +88,11 @@ int main() {
         with tempfile.TemporaryDirectory() as d:
             p = Path(d)
             (p / 'origin.cpp').write_text(code)
-            subprocess.run(['cc', '-fsanitize=address,undefined', '-I'+str(jsondir),
+            subprocess.run(['cc', *sanitizer_flags(), '-I'+str(jsondir),
                 '-c', str(jsondir/'cJSON.c'), '-o', str(p/'json.o')], check=True)
             for box0 in [0, 1]:
                 with self.subTest(box0=box0):
-                    subprocess.run(['c++', '-std=c++17', '-fsanitize=address,undefined',
+                    subprocess.run(['c++', '-std=c++17', *sanitizer_flags(),
                         '-DCONFIG_MUSE_BOARD_ATK_DNESP32S3_BOX0='+str(box0),
                         '-I'+str(jsondir), '-I'+str(ROOT/'components/muse'),
                         str(p/'origin.cpp'), str(p/'json.o'), '-o', str(p/'origin')], check=True)

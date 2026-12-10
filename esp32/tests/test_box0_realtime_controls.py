@@ -1,8 +1,13 @@
 """Run BOX0's actual gesture handler with realtime enabled, not its note latch."""
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from host_sanitizers import sanitizer_flags  # noqa: E402
+
 
 
 
@@ -49,7 +54,7 @@ int main(void) {
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp)
             (p / 'controls.c').write_text(code)
-            result = subprocess.run(['cc', '-std=c11', '-fsanitize=address,undefined',
+            result = subprocess.run(['cc', '-std=c11', *sanitizer_flags(),
                 '-I' + str(ROOT / 'components/muse'), str(p / 'controls.c'), '-o', str(p / 'controls')],
                 capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
