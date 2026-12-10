@@ -429,7 +429,7 @@ exec "{sys.executable}" "$@"
         self.log.write_text("")
         self.env = {k: v for k, v in os.environ.items() if k not in ("BUILD_DIR", "PORT", "WXM_SIGNING_KEY")}
         # Keep board.sh on the fake tools even when the host has exported ESP-IDF.
-        self.env.pop("IDF_PATH", None)
+        self.env.pop("IDF_EXPORT", None)
         self.env.update(PATH=f"{stubs}{os.pathsep}{os.environ['PATH']}", HOME=str(self.tmp),
                         STUB_LOG=str(self.log), STUB_TABLE=str(self.table), MUSE_BENCH="1")
 
